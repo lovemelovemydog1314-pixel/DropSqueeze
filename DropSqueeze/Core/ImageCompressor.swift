@@ -22,14 +22,14 @@ enum ImageCompressionError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .unsupportedFormat: return "暂不支持这种图片格式"
-        case .unreadableImage: return "无法读取图片"
-        case .animatedImage: return "暂不支持这种动图格式；为避免丢帧已跳过"
-        case .animatedConversionUnsupported: return "暂不支持动图格式转换；为避免丢帧已跳过"
-        case .encodingFailed: return "图片编码失败"
-        case .webPUnavailable: return "此 macOS 版本暂不支持 WebP 编码"
-        case .invalidTargetSize: return "图片体积上限需要设置为 0.1–5000 MB"
-        case .targetSizeUnreachable: return "图片无法达到目标体积；已保留原件，请提高上限或选择更适合分享的格式与尺寸"
+        case .unsupportedFormat: return BackgroundLocalization.tr("暂不支持这种图片格式")
+        case .unreadableImage: return BackgroundLocalization.tr("无法读取图片")
+        case .animatedImage: return BackgroundLocalization.tr("暂不支持这种动图格式；为避免丢帧已跳过")
+        case .animatedConversionUnsupported: return BackgroundLocalization.tr("暂不支持动图格式转换；为避免丢帧已跳过")
+        case .encodingFailed: return BackgroundLocalization.tr("图片编码失败")
+        case .webPUnavailable: return BackgroundLocalization.tr("此 macOS 版本暂不支持 WebP 编码")
+        case .invalidTargetSize: return BackgroundLocalization.tr("图片体积上限需要设置为 0.1–5000 MB")
+        case .targetSizeUnreachable: return BackgroundLocalization.tr("图片无法达到目标体积；已保留原件，请提高上限或选择更适合分享的格式与尺寸")
         }
     }
 }

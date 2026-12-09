@@ -15,10 +15,10 @@ enum PDFCompressionError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .unreadable: return "无法读取 PDF，原文件已保留"
-        case .encrypted: return "加密 PDF 暂不处理，原文件已保留"
-        case .digitallySigned: return "已签名 PDF 不会重写，原文件已保留"
-        case .writeFailed: return "PDF 优化失败，原文件已保留"
+        case .unreadable: return BackgroundLocalization.tr("无法读取 PDF，原文件已保留")
+        case .encrypted: return BackgroundLocalization.tr("加密 PDF 暂不处理，原文件已保留")
+        case .digitallySigned: return BackgroundLocalization.tr("已签名 PDF 不会重写，原文件已保留")
+        case .writeFailed: return BackgroundLocalization.tr("PDF 优化失败，原文件已保留")
         }
     }
 }

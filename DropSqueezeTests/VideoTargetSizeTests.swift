@@ -5,10 +5,21 @@ import ImageIO
 import PDFKit
 import SwiftUI
 import UniformTypeIdentifiers
+import Vision
 import XCTest
 @testable import DropSqueeze
 
 final class VideoTargetSizeTests: XCTestCase {
+
+    func testScreenshotWatcherRecognizesFourLanguageFilenames() {
+        let rule = FolderWatchRule(scope: .screenshotsAndRecordings)
+        for name in ["Screenshot 2026.png", "屏幕快照 2026.png", "截圖 2026.png", "スクリーンショット 2026.png",
+                     "Screen Recording 2026.mov", "屏幕录制 2026.mov", "螢幕錄影 2026.mov", "画面収録 2026.mov"] {
+            XCTAssertTrue(rule.accepts(URL(fileURLWithPath: "/tmp/\(name)"), size: 1), name)
+        }
+        XCTAssertFalse(rule.accepts(URL(fileURLWithPath: "/tmp/画面収録 2026.png"), size: 1))
+        XCTAssertFalse(rule.accepts(URL(fileURLWithPath: "/tmp/スクリーンショット 2026.mov"), size: 1))
+    }
     func testSizeLimitedPresetsRetryWithLowerOutputPresets() {
         XCTAssertEqual(
             VideoOutputPreset.high1080p.exportAttempts(codec: .automatic, needsSizeFallback: true),
@@ -93,7 +104,7 @@ final class VideoTargetSizeTests: XCTestCase {
             typeIdentifier: UTType.png.identifier,
             options: options
         )) { error in
-            XCTAssertEqual((error as? ImageCompressionError)?.errorDescription, "图片体积上限需要设置为 0.1–5000 MB")
+            XCTAssertEqual((error as? ImageCompressionError)?.errorDescription, BackgroundLocalization.tr("图片体积上限需要设置为 0.1–5000 MB"))
         }
     }
 
@@ -675,7 +686,7 @@ final class VideoTargetSizeTests: XCTestCase {
         let details = try XCTUnwrap(optionalDetails)
         XCTAssertEqual(details.format, "PDF")
         XCTAssertEqual(details.pageCount, 2)
-        XCTAssertTrue(details.summary.contains("2 页"))
+        XCTAssertTrue(details.summary.contains(BackgroundLocalization.tr("%d 页", 2)))
     }
 
     @MainActor
@@ -1069,7 +1080,7 @@ final class VideoTargetSizeTests: XCTestCase {
             _ = try await AudioExtractor.extractM4A(from: inputURL, outputDirectory: directory)
             XCTFail("Audio extraction should reject a video without audio tracks.")
         } catch {
-            XCTAssertEqual((error as? AudioExtractionError)?.errorDescription, "此视频没有可提取的音轨")
+            XCTAssertEqual((error as? AudioExtractionError)?.errorDescription, BackgroundLocalization.tr("此视频没有可提取的音轨"))
         }
     }
 
@@ -1082,14 +1093,14 @@ final class VideoTargetSizeTests: XCTestCase {
             _ = try await GIFGenerator.generateGIF(from: missingURL, cancellation: cancellation)
             XCTFail("GIF generation should stop before reading a cancelled source.")
         } catch {
-            XCTAssertEqual((error as? GIFGenerationError)?.errorDescription, "GIF 导出已取消")
+            XCTAssertEqual((error as? GIFGenerationError)?.errorDescription, BackgroundLocalization.tr("GIF 导出已取消"))
         }
 
         do {
             _ = try await AudioExtractor.extractM4A(from: missingURL, cancellation: cancellation)
             XCTFail("Audio extraction should stop before reading a cancelled source.")
         } catch {
-            XCTAssertEqual((error as? AudioExtractionError)?.errorDescription, "音频导出已取消")
+            XCTAssertEqual((error as? AudioExtractionError)?.errorDescription, BackgroundLocalization.tr("音频导出已取消"))
         }
     }
 
@@ -1149,7 +1160,7 @@ final class VideoTargetSizeTests: XCTestCase {
     func testSVGCompressorLeavesMalformedDocumentsAlone() {
         let broken = Data(#"<svg xmlns="http://www.w3.org/2000/svg"><g></svg>"#.utf8)
         XCTAssertThrowsError(try SVGCompressor.compress(data: broken)) { error in
-            XCTAssertEqual((error as? SVGCompressionError)?.errorDescription, "SVG 结构无法解析，已保留原文件")
+            XCTAssertEqual((error as? SVGCompressionError)?.errorDescription, BackgroundLocalization.tr("SVG 结构无法解析，已保留原文件"))
         }
     }
 
@@ -1290,6 +1301,47 @@ final class VideoTargetSizeTests: XCTestCase {
         XCTAssertNotNil(recognized)
         let text = recognized ?? ""
         XCTAssertTrue(text.contains("HELLO") || text.contains("OCR") || text.contains("2026"), "Vision text recognition should detect the rendered text, got: \(text)")
+    }
+
+    func testVisionTextExtractorRecognizesJapaneseWhenSupported() async throws {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        guard try request.supportedRecognitionLanguages().contains("ja-JP") else {
+            throw XCTSkip("Japanese text recognition is unavailable on this macOS version")
+        }
+        let image = NSImage(size: NSSize(width: 500, height: 120), flipped: false) { rect in
+            NSColor.white.setFill()
+            rect.fill()
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 42, weight: .bold),
+                .foregroundColor: NSColor.black
+            ]
+            NSAttributedString(string: "日本語テスト", attributes: attributes).draw(at: NSPoint(x: 20, y: 35))
+            return true
+        }
+        let result = await VisionTextExtractor.shared.extractText(from: image)
+        XCTAssertTrue(result?.contains("日本語") == true, "Expected Japanese text, got: \(result ?? "nil")")
+    }
+
+    func testVisionTextExtractorRecognizesChineseWhenSupported() async throws {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        let supported = try request.supportedRecognitionLanguages()
+        guard supported.contains("zh-Hans"), supported.contains("zh-Hant") else {
+            throw XCTSkip("Both Chinese recognition languages are unavailable on this macOS version")
+        }
+        let image = NSImage(size: NSSize(width: 600, height: 120), flipped: false) { rect in
+            NSColor.white.setFill()
+            rect.fill()
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 42, weight: .bold),
+                .foregroundColor: NSColor.black
+            ]
+            NSAttributedString(string: "简体中文 繁體中文", attributes: attributes).draw(at: NSPoint(x: 20, y: 35))
+            return true
+        }
+        let result = await VisionTextExtractor.shared.extractText(from: image)
+        XCTAssertTrue(result?.contains("中文") == true, "Expected Chinese text, got: \(result ?? "nil")")
     }
 
     private enum VideoFixtureError: Error {

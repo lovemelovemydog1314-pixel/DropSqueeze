@@ -171,8 +171,8 @@ private enum ShortcutIntentError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .unavailableFiles: return "快捷指令没有提供可访问的文件。"
-        case .appUnavailable: return "DropSqueeze 尚未准备好，请重新运行快捷指令。"
+        case .unavailableFiles: return BackgroundLocalization.tr("快捷指令没有提供可访问的文件。")
+        case .appUnavailable: return BackgroundLocalization.tr("DropSqueeze 尚未准备好，请重新运行快捷指令。")
         }
     }
 }

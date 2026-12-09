@@ -15,10 +15,10 @@ enum SVGCompressionError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .unreadableSVG: return "无法读取 SVG 矢量文件"
-        case .malformedSVG: return "SVG 结构无法解析，已保留原文件"
-        case .cannotEncode: return "SVG 编码失败"
-        case .verificationFailed: return "SVG 压缩校验未通过，已保留原文件"
+        case .unreadableSVG: return BackgroundLocalization.tr("无法读取 SVG 矢量文件")
+        case .malformedSVG: return BackgroundLocalization.tr("SVG 结构无法解析，已保留原文件")
+        case .cannotEncode: return BackgroundLocalization.tr("SVG 编码失败")
+        case .verificationFailed: return BackgroundLocalization.tr("SVG 压缩校验未通过，已保留原文件")
         }
     }
 }

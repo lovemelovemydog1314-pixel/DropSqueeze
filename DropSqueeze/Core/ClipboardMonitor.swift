@@ -36,17 +36,17 @@ struct ClipboardCollectionItem: Identifiable, Equatable {
         switch content {
         case .image(_, let typeIdentifier):
             let format = UTType(typeIdentifier)?.preferredFilenameExtension?.uppercased()
-            return format.map { "剪贴板图片 · \($0)" } ?? "剪贴板图片"
+            return format.map { BackgroundLocalization.tr("剪贴板图片 · %@", $0) } ?? BackgroundLocalization.tr("剪贴板图片")
         case .files(let urls):
-            guard let first = urls.first else { return "空文件列表" }
-            return urls.count == 1 ? first.lastPathComponent : "\(first.lastPathComponent) 等 \(urls.count) 个文件"
+            guard let first = urls.first else { return BackgroundLocalization.tr("空文件列表") }
+            return urls.count == 1 ? first.lastPathComponent : BackgroundLocalization.tr("%@ 等 %d 个文件", first.lastPathComponent, urls.count)
         }
     }
 
     var detail: String {
         switch content {
         case .image(let data, _): return ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file)
-        case .files(let urls): return "\(urls.count) 个文件"
+        case .files(let urls): return urls.count == 1 ? BackgroundLocalization.tr("1 个文件") : BackgroundLocalization.tr("%d 个文件", urls.count)
         }
     }
 

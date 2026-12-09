@@ -36,6 +36,8 @@
 		A20000000000000000000001 /* VideoTargetSizeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000002 /* VideoTargetSizeTests.swift */; };
 		A20000000000000000000003 /* LocalizationScreenshotTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000004 /* LocalizationScreenshotTests.swift */; };
 		A20000000000000000000002 /* XCTest.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B20000000000000000000003 /* XCTest.framework */; };
+		A10000000000000000000022 /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = D10000000000000000000008 /* Localizable.strings */; };
+		A20000000000000000000005 /* Localization.storekit in Resources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000005 /* Localization.storekit */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -71,7 +73,18 @@
 		B20000000000000000000001 /* DropSqueezeTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = DropSqueezeTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		B20000000000000000000002 /* VideoTargetSizeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoTargetSizeTests.swift; sourceTree = "<group>"; };
 		B20000000000000000000004 /* LocalizationScreenshotTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalizationScreenshotTests.swift; sourceTree = "<group>"; };
+		B20000000000000000000005 /* Localization.storekit */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = Fixtures/Localization.storekit; sourceTree = "<group>"; };
 		B20000000000000000000003 /* XCTest.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = XCTest.framework; path = System/Library/Frameworks/XCTest.framework; sourceTree = SDKROOT; };
+		B30000000000000000000001 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "en"; path = "en.lproj/Localizable.strings"; sourceTree = "<group>"; };
+		B30000000000000000000002 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/Localizable.strings"; sourceTree = "<group>"; };
+		B30000000000000000000003 /* zh-Hant */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hant"; path = "zh-Hant.lproj/Localizable.strings"; sourceTree = "<group>"; };
+		B30000000000000000000004 /* ja */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "ja"; path = "ja.lproj/Localizable.strings"; sourceTree = "<group>"; };
+		B30000000000000000000005 /* ko */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "ko"; path = "ko.lproj/Localizable.strings"; sourceTree = "<group>"; };
+		B30000000000000000000006 /* de */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "de"; path = "de.lproj/Localizable.strings"; sourceTree = "<group>"; };
+		B30000000000000000000007 /* fr */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "fr"; path = "fr.lproj/Localizable.strings"; sourceTree = "<group>"; };
+		B30000000000000000000008 /* es-ES */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "es-ES"; path = "es-ES.lproj/Localizable.strings"; sourceTree = "<group>"; };
+		B30000000000000000000009 /* it */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "it"; path = "it.lproj/Localizable.strings"; sourceTree = "<group>"; };
+		B3000000000000000000000A /* pt-BR */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "pt-BR"; path = "pt-BR.lproj/Localizable.strings"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -105,9 +118,13 @@
 		D10000000000000000000004 /* Models */ = {isa = PBXGroup; children = (B10000000000000000000002 /* AppModel.swift */, B10000000000000000000012 /* PurchaseManager.swift */, B10000000000000000000013 /* RulesSettings.swift */, B10000000000000000000014 /* UsageTracker.swift */, ); path = Models; sourceTree = "<group>"; };
 		D10000000000000000000005 /* Core */ = {isa = PBXGroup; children = (B10000000000000000000003 /* ClipboardMonitor.swift */, B10000000000000000000004 /* DirectoryWatcher.swift */, B10000000000000000000005 /* ImageCompressor.swift */, B10000000000000000000006 /* VideoTranscoder.swift */, B10000000000000000000011 /* GIFGenerator.swift */, B10000000000000000000017 /* CompressionNotifications.swift */, B10000000000000000000018 /* ShortcutActions.swift */, B10000000000000000000020 /* PDFCompressor.swift */, B10000000000000000000021 /* CompressionFeedbackController.swift */, B10000000000000000000022 /* SVGCompressor.swift */, B10000000000000000000023 /* VisionTextExtractor.swift */, B10000000000000000000027 /* LocalizationManager.swift */, ); path = Core; sourceTree = "<group>"; };
 		D10000000000000000000006 /* Views */ = {isa = PBXGroup; children = (B10000000000000000000007 /* MenuBarView.swift */, B10000000000000000000008 /* DropZonePanel.swift */, B10000000000000000000015 /* SettingsView.swift */, B10000000000000000000016 /* PaywallView.swift */, B10000000000000000000019 /* OutputComparisonView.swift */, B10000000000000000000024 /* FloatingPillPanel.swift */, B10000000000000000000025 /* SavingsCardView.swift */, B10000000000000000000026 /* DesignSystem.swift */, ); path = Views; sourceTree = "<group>"; };
-		D10000000000000000000007 /* Resources */ = {isa = PBXGroup; children = (B10000000000000000000009 /* DropSqueeze.entitlements */, B10000000000000000000028 /* Assets.xcassets */, B10000000000000000000029 /* AppIcon.icns */, ); path = Resources; sourceTree = "<group>"; };
-		D20000000000000000000001 /* DropSqueezeTests */ = {isa = PBXGroup; children = (B20000000000000000000002 /* VideoTargetSizeTests.swift */, B20000000000000000000004 /* LocalizationScreenshotTests.swift */, ); path = DropSqueezeTests; sourceTree = "<group>"; };
+		D10000000000000000000007 /* Resources */ = {isa = PBXGroup; children = (B10000000000000000000009 /* DropSqueeze.entitlements */, B10000000000000000000028 /* Assets.xcassets */, B10000000000000000000029 /* AppIcon.icns */, D10000000000000000000008 /* Localizable.strings */, ); path = Resources; sourceTree = "<group>"; };
+		D20000000000000000000001 /* DropSqueezeTests */ = {isa = PBXGroup; children = (B20000000000000000000002 /* VideoTargetSizeTests.swift */, B20000000000000000000004 /* LocalizationScreenshotTests.swift */, B20000000000000000000005 /* Localization.storekit */, ); path = DropSqueezeTests; sourceTree = "<group>"; };
 /* End PBXGroup section */
+
+/* Begin PBXVariantGroup section */
+		D10000000000000000000008 /* Localizable.strings */ = {isa = PBXVariantGroup; children = (B30000000000000000000001 /* en */, B30000000000000000000002 /* zh-Hans */, B30000000000000000000003 /* zh-Hant */, B30000000000000000000004 /* ja */, B30000000000000000000005 /* ko */, B30000000000000000000006 /* de */, B30000000000000000000007 /* fr */, B30000000000000000000008 /* es-ES */, B30000000000000000000009 /* it */, B3000000000000000000000A /* pt-BR */, ); name = Localizable.strings; sourceTree = "<group>"; };
+/* End PBXVariantGroup section */
 
 /* Begin PBXNativeTarget section */
 		E10000000000000000000001 /* DropSqueeze */ = {
@@ -124,7 +141,7 @@
 		E20000000000000000000001 /* DropSqueezeTests */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = F30000000000000000000001 /* Build configuration list for PBXNativeTarget DropSqueezeTests */;
-			buildPhases = (C20000000000000000000001 /* Frameworks */, G20000000000000000000001 /* Sources */, );
+			buildPhases = (C20000000000000000000001 /* Frameworks */, G20000000000000000000001 /* Sources */, H20000000000000000000001 /* Resources */, );
 			buildRules = ();
 			dependencies = (J20000000000000000000001 /* PBXTargetDependency */, );
 			name = DropSqueezeTests;
@@ -159,7 +176,8 @@
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
-		H10000000000000000000001 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000020 /* Assets.xcassets in Resources */, A10000000000000000000021 /* AppIcon.icns in Resources */, ); runOnlyForDeploymentPostprocessing = 0; };
+		H10000000000000000000001 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000020 /* Assets.xcassets in Resources */, A10000000000000000000021 /* AppIcon.icns in Resources */, A10000000000000000000022 /* Localizable.strings in Resources */, ); runOnlyForDeploymentPostprocessing = 0; };
+		H20000000000000000000001 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A20000000000000000000005 /* Localization.storekit in Resources */, ); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */

@@ -214,3 +214,17 @@
 "最长边 4096 像素" = "Máx. 4096 px";
 "最长边 2560 像素" = "Máx. 2560 px";
 "最长边 1920 像素" = "Máx. 1920 px";
+
+"1 项" = "1 item";
+"约 1 张" = "cerca de 1 foto";
+"1 个文件" = "1 arquivo";
+"1 页" = "1 página";
+"队列中还有 1 个文件" = "1 arquivo restante na fila";
+
+"本次会话内存暂存 · 最多 %d 项，单图 10 MB" = "Cache da sessão · Máx. %d itens, 10 MB/img";
+"收集已关闭；当前收集项会保留到退出应用或手动清空。" = "Coleta pausada; itens mantidos até encerrar ou limpar.";
+
+"Pro 年度订阅" = "Assinatura anual Pro";
+"Pro 终身买断" = "Compra vitalícia Pro";
+"订阅期间享有全部 Pro 功能。" = "Aproveite todos os recursos Pro durante a assinatura.";
+"一次购买，永久享有全部 Pro 功能。" = "Compre uma vez e aproveite todos os recursos Pro para sempre.";

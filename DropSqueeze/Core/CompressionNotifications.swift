@@ -22,9 +22,13 @@ final class CompressionNotificationController: NSObject, UNUserNotificationCente
         self.center = center
         super.init()
         center.delegate = self
+        registerNotificationActions()
+    }
+
+    private func registerNotificationActions() {
         let undoAction = UNNotificationAction(
             identifier: CompressionNotificationIdentifiers.undoAction,
-            title: "撤销",
+            title: L10n.tr("撤销"),
             options: []
         )
         center.setNotificationCategories([
@@ -38,12 +42,13 @@ final class CompressionNotificationController: NSObject, UNUserNotificationCente
     }
 
     func post(_ notice: CompressionNotice) {
+        registerNotificationActions()
         let content = UNMutableNotificationContent()
         let identifier: String
 
         switch notice {
         case .clipboard(let fileCount, let originalBytes, let resultBytes, let undoID):
-            content.title = fileCount == 1 ? "剪贴板内容已压缩" : "剪贴板文件已压缩"
+            content.title = fileCount == 1 ? L10n.tr("剪贴板内容已压缩") : L10n.tr("剪贴板文件已压缩")
             content.body = Self.summary(
                 fileCount: fileCount,
                 originalBytes: originalBytes,
@@ -55,15 +60,15 @@ final class CompressionNotificationController: NSObject, UNUserNotificationCente
 
         case .files(let fileCount, let originalBytes, let resultBytes, let includesFormatConversion):
             if includesFormatConversion {
-                content.title = fileCount == 1 ? "文件格式转换完成" : "文件处理完成"
+                content.title = fileCount == 1 ? L10n.tr("文件格式转换完成") : L10n.tr("文件处理完成")
             } else {
-                content.title = fileCount == 1 ? "文件压缩完成" : "批量压缩完成"
+                content.title = fileCount == 1 ? L10n.tr("文件压缩完成") : L10n.tr("批量压缩完成")
             }
             content.body = Self.summary(
                 fileCount: fileCount,
                 originalBytes: originalBytes,
                 resultBytes: resultBytes
-            ) + " · 原文件已保留"
+            ) + " · " + L10n.tr("原文件已保留")
             identifier = "files-\(UUID().uuidString)"
         }
 
@@ -113,18 +118,18 @@ final class CompressionNotificationController: NSObject, UNUserNotificationCente
     }
 
     private static func summary(fileCount: Int, originalBytes: Int64, resultBytes: Int64) -> String {
-        let count = fileCount == 1 ? "" : "\(fileCount) 项 · "
+        let count = fileCount == 1 ? "" : L10n.tr("%d 项 · ", fileCount)
         let original = ByteCountFormatter.string(fromByteCount: originalBytes, countStyle: .file)
         let result = ByteCountFormatter.string(fromByteCount: resultBytes, countStyle: .file)
         let change: String
         if originalBytes > resultBytes {
             let savedPercent = Int((Double(originalBytes - resultBytes) / Double(originalBytes)) * 100)
-            change = "节省 \(savedPercent)%"
+            change = L10n.tr("节省 %d%%", savedPercent)
         } else if resultBytes > originalBytes {
             let increase = ByteCountFormatter.string(fromByteCount: resultBytes - originalBytes, countStyle: .file)
-            change = "增加 \(increase)"
+            change = L10n.tr("增加 %@", increase)
         } else {
-            change = "体积不变"
+            change = L10n.tr("体积不变")
         }
         return "\(count)\(original) → \(result) · \(change)"
     }

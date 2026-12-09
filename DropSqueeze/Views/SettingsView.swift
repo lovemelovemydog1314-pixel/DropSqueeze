@@ -141,7 +141,7 @@ struct SettingsView: View {
                             set: { model.setVideoOutputPreset($0) }
                         )) {
                             ForEach(VideoOutputPreset.allCases) { preset in
-                                Text(preset.title).tag(preset)
+                                Text(L10n.tr(preset.title)).tag(preset)
                             }
                         }
 
@@ -150,7 +150,7 @@ struct SettingsView: View {
                             set: { settings.setVideoCodecPreference($0) }
                         )) {
                             ForEach(VideoCodecPreference.allCases) { codec in
-                                Text(codec.title).tag(codec)
+                                Text(L10n.tr(codec.title)).tag(codec)
                             }
                         }
 
@@ -159,7 +159,7 @@ struct SettingsView: View {
                             set: { settings.setVideoBitrateTarget($0) }
                         )) {
                             ForEach(VideoBitrateTarget.allCases) { target in
-                                Text(target.title).tag(target)
+                                Text(L10n.tr(target.title)).tag(target)
                             }
                         }
 
@@ -168,7 +168,7 @@ struct SettingsView: View {
                             set: { settings.setVideoFrameRate($0) }
                         )) {
                             ForEach(VideoFrameRate.allCases) { rate in
-                                Text(rate.title).tag(rate)
+                                Text(rate == .original ? L10n.tr("保持原帧率") : L10n.tr("最高 %d fps", rate.rawValue)).tag(rate)
                             }
                         }
 
@@ -228,17 +228,17 @@ struct SettingsView: View {
 
                         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), alignment: .leading, spacing: 6) {
                             ForEach(CompressionScenario.allCases) { scenario in
-                                Button(scenario.requiredProFeature == nil ? scenario.title : "\(scenario.title) · Pro") {
+                                Button(scenario.requiredProFeature == nil ? L10n.tr(scenario.title) : "\(L10n.tr(scenario.title)) · Pro") {
                                     model.applyCompressionScenario(scenario)
                                 }
                                 .buttonStyle(.tactile)
                                 .controlSize(.small)
-                                .help(scenario.detail)
+                                .help(L10n.tr(scenario.detail))
                             }
                         }
 
                         HStack(spacing: 8) {
-                            TextField("方案名称（例如：微信公众号图）", text: $newProfileName)
+                            TextField(L10n.tr("方案名称（例如：微信公众号图）"), text: $newProfileName)
                                 .textFieldStyle(.roundedBorder)
                             Button(L10n.tr("保存当前配置")) {
                                 guard settings.saveCurrentProfile(name: newProfileName) != nil else { return }
@@ -268,7 +268,7 @@ struct SettingsView: View {
                                                 .foregroundStyle(.secondary)
                                         }
                                         .buttonStyle(.plain)
-                                        .help("删除此配置")
+                                        .help(L10n.tr("删除此配置"))
                                     }
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 4)
@@ -287,7 +287,7 @@ struct SettingsView: View {
                             set: { model.setImageFileOutputFormat($0) }
                         )) {
                             ForEach(ImageFileOutputFormat.allCases) { format in
-                                Text(format.title)
+                                Text(L10n.tr(format.title))
                                     .tag(format)
                                     .disabled(format.typeIdentifier.map { !ImageCompressor.encodingAvailable(for: $0) } ?? false)
                             }
@@ -298,7 +298,7 @@ struct SettingsView: View {
                             set: { settings.setImageResizePreset($0) }
                         )) {
                             ForEach(ImageResizePreset.allCases) { preset in
-                                Text(preset.title).tag(preset)
+                                Text(L10n.tr(preset.title)).tag(preset)
                             }
                         }
 
@@ -316,9 +316,9 @@ struct SettingsView: View {
                         }
 
                         HStack(spacing: 8) {
-                            Text("图片体积上限")
+                            Text(L10n.tr("图片体积上限"))
                                 .font(.system(size: 11))
-                            TextField("留空关闭", text: $imageMaximumSizeText)
+                            TextField(L10n.tr("留空关闭"), text: $imageMaximumSizeText)
                                 .textFieldStyle(.roundedBorder)
                                 .frame(width: 108)
                                 .onAppear {
@@ -357,21 +357,21 @@ struct SettingsView: View {
                             set: { settings.setStripImageMetadata($0) }
                         ))
 
-                        Text("设置体积上限后，DropSqueeze 会尽量以最高画质达标；动图仍保持 GIF 格式。剪贴板图片也使用此上限。")
+                        Text(L10n.tr("设置体积上限后，DropSqueeze 会尽量以最高画质达标；动图仍保持 GIF 格式。剪贴板图片也使用此上限。"))
                             .font(.system(size: 10))
                             .foregroundStyle(.tertiary)
                     }
                 }
 
                 // Section: Automation Workflow Recipes
-                settingsCard(title: "自动化流程配方", icon: "arrow.triangle.2.circlepath") {
+                settingsCard(title: L10n.tr("自动化流程配方"), icon: "arrow.triangle.2.circlepath") {
                     VStack(alignment: .leading, spacing: 9) {
-                        Text("把监控范围、压缩配置、文件筛选和输出命名保存成可复用配方；在其他监控目录中套用后，保存目录规则即可开始自动处理。")
+                        Text(L10n.tr("把监控范围、压缩配置、文件筛选和输出命名保存成可复用配方；在其他监控目录中套用后，保存目录规则即可开始自动处理。"))
                             .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
 
                         if settings.automationRecipes.isEmpty {
-                            Text("配方会从监控目录规则中创建。添加一个目录并配置规则后，选择「保存为流程配方」。")
+                            Text(L10n.tr("配方会从监控目录规则中创建。添加一个目录并配置规则后，选择「保存为流程配方」。"))
                                 .font(.system(size: 10))
                                 .foregroundStyle(.tertiary)
                         } else {
@@ -401,14 +401,14 @@ struct SettingsView: View {
                                             .foregroundStyle(.secondary)
                                     }
                                     .buttonStyle(.plain)
-                                    .help("删除流程配方")
+                                    .help(L10n.tr("删除流程配方"))
                                 }
                                 .padding(.vertical, 4)
                                 if recipe.id != settings.automationRecipes.last?.id {
                                     Divider().opacity(0.3)
                                 }
                             }
-                            Text("最多保存 \(RulesSettings.maximumAutomationRecipeCount) 个配方。删除配方不会移除已保存到目录的规则。")
+                            Text(L10n.tr("最多保存 %d 个配方。删除配方不会移除已保存到目录的规则。", RulesSettings.maximumAutomationRecipeCount))
                                 .font(.system(size: 9))
                                 .foregroundStyle(.tertiary)
                         }
@@ -447,7 +447,7 @@ struct SettingsView: View {
                                             .foregroundStyle(.secondary)
                                     }
                                     .buttonStyle(.plain)
-                                    .help("移除此监控文件夹")
+                                    .help(L10n.tr("移除此监控文件夹"))
                                 }
 
                                 FolderRuleEditor(model: model, folder: folder)
@@ -471,7 +471,7 @@ struct SettingsView: View {
 
                             if !model.monitoredFolders.isEmpty {
                                 StatusBadge(
-                                    title: model.isWatchingFolder ? "监控中" : "已暂停",
+                                    title: model.isWatchingFolder ? L10n.tr("监控中") : L10n.tr("已暂停"),
                                     color: model.isWatchingFolder ? .green : .secondary,
                                     isSubtle: true
                                 )
@@ -507,9 +507,9 @@ struct SettingsView: View {
                                 set: { model.setProFeature(feature, enabled: $0) }
                             )) {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(feature.title)
+                                    Text(L10n.tr(feature.title))
                                         .font(.system(size: 11, weight: .medium))
-                                    Text(feature.detail)
+                                    Text(L10n.tr(feature.detail))
                                         .font(.system(size: 10))
                                         .foregroundStyle(.secondary)
                                         .fixedSize(horizontal: false, vertical: true)
@@ -644,6 +644,7 @@ private struct FolderRuleEditor: View {
     @State private var maximumSizeText: String
     @State private var automationRecipeName = ""
     @State private var automationRecipeFeedback: String?
+    @State private var automationRecipeFeedbackIsSuccess = false
 
     init(model: AppModel, folder: MonitoredFolder) {
         self.model = model
@@ -653,42 +654,44 @@ private struct FolderRuleEditor: View {
     }
 
     var body: some View {
-        DisclosureGroup("监控规则配置 · \(folder.rule.scope.title)") {
+        DisclosureGroup(L10n.tr("监控规则配置 · %@", L10n.tr(folder.rule.scope.title))) {
             VStack(alignment: .leading, spacing: 8) {
                 if !model.settings.automationRecipes.isEmpty {
                     Menu {
                         ForEach(model.settings.automationRecipes) { recipe in
                             Button {
                                 guard recipe.isAvailable(savedProfiles: model.settings.savedProfiles) else {
-                                    automationRecipeFeedback = "此配方使用的压缩配置已删除，请先选择可用配置。"
+                                    automationRecipeFeedbackIsSuccess = false
+                                    automationRecipeFeedback = L10n.tr("此配方使用的压缩配置已删除，请先选择可用配置。")
                                     return
                                 }
                                 rule = recipe.rule
+                                automationRecipeFeedbackIsSuccess = true
                                 maximumSizeText = recipe.rule.maximumFileSizeMB.map(String.init) ?? ""
-                                automationRecipeFeedback = "已套用「\(recipe.name)」；保存目录规则后生效。"
+                                automationRecipeFeedback = L10n.tr("已套用「%@」；保存目录规则后生效。", recipe.name)
                             } label: {
                                 Text(recipe.isAvailable(savedProfiles: model.settings.savedProfiles)
                                      ? recipe.name
-                                     : "\(recipe.name) · 配置已删除")
+                                     : L10n.tr("%@ · 配置已删除", recipe.name))
                             }
                             .disabled(!recipe.isAvailable(savedProfiles: model.settings.savedProfiles))
                         }
                     } label: {
-                        Label("套用流程配方", systemImage: "arrow.down.doc")
+                        Label(L10n.tr("套用流程配方"), systemImage: "arrow.down.doc")
                     }
                     .buttonStyle(.tactile)
                     .controlSize(.small)
                 }
 
-                Picker("压缩配置", selection: $rule.compressionProfileIdentifier) {
+                Picker(L10n.tr("压缩配置"), selection: $rule.compressionProfileIdentifier) {
                     if !rule.usesCurrentCompressionProfile,
                        rule.resolvedCompressionProfile(savedProfiles: model.settings.savedProfiles) == nil {
-                        Text("已删除的配置").tag(rule.compressionProfileIdentifier)
+                        Text(L10n.tr("已删除的配置")).tag(rule.compressionProfileIdentifier)
                     }
-                    Text("使用当前设置").tag(CompressionProfileReference.currentIdentifier)
+                    Text(L10n.tr("使用当前设置")).tag(CompressionProfileReference.currentIdentifier)
                     ForEach(CompressionScenario.allCases) { scenario in
                         let identifier = CompressionProfileReference.identifier(for: scenario)
-                        Text(scenario.requiredProFeature == nil ? scenario.title : "\(scenario.title) · Pro")
+                        Text(scenario.requiredProFeature == nil ? L10n.tr(scenario.title) : "\(L10n.tr(scenario.title)) · Pro")
                             .tag(identifier)
                     }
                     if !model.settings.savedProfiles.isEmpty {
@@ -699,18 +702,18 @@ private struct FolderRuleEditor: View {
                         }
                     }
                 }
-                Picker("处理文件类型", selection: $rule.scope) {
+                Picker(L10n.tr("处理文件类型"), selection: $rule.scope) {
                     ForEach(FolderWatchScope.allCases) { scope in
-                        Text(scope.title).tag(scope)
+                        Text(L10n.tr(scope.title)).tag(scope)
                     }
                 }
-                Toggle("包含子文件夹 (递归监控)", isOn: $rule.includeSubfolders)
-                TextField("文件名必须包含（可留空）", text: $rule.filenameContains)
+                Toggle(L10n.tr("包含子文件夹 (递归监控)"), isOn: $rule.includeSubfolders)
+                TextField(L10n.tr("文件名必须包含（可留空）"), text: $rule.filenameContains)
                     .textFieldStyle(.roundedBorder)
 
                 HStack {
-                    Text("最大文件大小")
-                    TextField("不限", text: $maximumSizeText)
+                    Text(L10n.tr("最大文件大小"))
+                    TextField(L10n.tr("不限"), text: $maximumSizeText)
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 72)
                         .onChange(of: maximumSizeText) { value in
@@ -720,16 +723,16 @@ private struct FolderRuleEditor: View {
                     Text("MB")
                 }
 
-                TextField("输出命名模板：{name}-compressed", text: $rule.outputNameTemplate)
+                TextField(L10n.tr("输出命名模板：{name}-compressed"), text: $rule.outputNameTemplate)
                     .textFieldStyle(.roundedBorder)
-                Text("可用变量：{name} 原文件名，{date} 当前日期。原文件始终保留。")
+                Text(L10n.tr("可用变量：{name} 原文件名，{date} 当前日期。原文件始终保留。"))
                     .font(.system(size: 9.5))
                     .foregroundStyle(.tertiary)
 
                 HStack(spacing: 6) {
-                    TextField("新配方名称", text: $automationRecipeName)
+                    TextField(L10n.tr("新配方名称"), text: $automationRecipeName)
                         .textFieldStyle(.roundedBorder)
-                    Button("保存为配方") { saveAutomationRecipe() }
+                    Button(L10n.tr("保存为配方")) { saveAutomationRecipe() }
                         .buttonStyle(.tactile)
                         .controlSize(.small)
                         .disabled(automationRecipeName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -737,12 +740,12 @@ private struct FolderRuleEditor: View {
                 if let automationRecipeFeedback {
                     Text(automationRecipeFeedback)
                         .font(.system(size: 9.5))
-                        .foregroundStyle(automationRecipeFeedback.hasPrefix("已") ? .green : .orange)
+                        .foregroundStyle(automationRecipeFeedbackIsSuccess ? .green : .orange)
                 }
 
                 HStack {
                     Spacer()
-                    Button("保存此目录规则") {
+                    Button(L10n.tr("保存此目录规则")) {
                         model.updateFolderRule(folder.id, rule: currentRuleForSaving())
                     }
                     .buttonStyle(.tactile)
@@ -768,11 +771,13 @@ private struct FolderRuleEditor: View {
             name: automationRecipeName,
             rule: currentRuleForSaving()
         ) else {
-            automationRecipeFeedback = "无法保存：名称最多 40 字、筛选词最多 80 字、模板最多 120 字；检查压缩配置，配方上限为 \(RulesSettings.maximumAutomationRecipeCount) 个。"
+            automationRecipeFeedbackIsSuccess = false
+            automationRecipeFeedback = L10n.tr("无法保存：名称最多 40 字、筛选词最多 80 字、模板最多 120 字；检查压缩配置，配方上限为 %d 个。", RulesSettings.maximumAutomationRecipeCount)
             return
         }
         automationRecipeName = ""
-        automationRecipeFeedback = "已保存流程配方「\(recipe.name)」"
+        automationRecipeFeedbackIsSuccess = true
+        automationRecipeFeedback = L10n.tr("已保存流程配方「%@」", recipe.name)
     }
 }
 
@@ -800,7 +805,7 @@ struct PrivacyPolicyView: View {
                     policySection("沙盒安全与书签授权", "选择的监控文件夹及输出目录仅在本机通过 App Sandbox 安全作用域书签持久化，您可随时在设置中暂停监控或移除文件夹。")
                     policySection("购买与权限", "应用内购买通过 Apple StoreKit 2 官方系统框架验证，DropSqueeze 不收集任何支付卡号或 Apple ID 凭证。")
 
-                    Text("隐私协议版本：2026 年 10 月 · 纯端侧零云端架构")
+                    Text(L10n.tr("隐私协议版本：2026 年 10 月 · 纯端侧零云端架构"))
                         .font(.system(size: 9.5))
                         .foregroundStyle(.tertiary)
                         .padding(.top, 4)
@@ -814,9 +819,9 @@ struct PrivacyPolicyView: View {
 
     private func policySection(_ title: String, _ body: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(title)
+            Text(L10n.tr(title))
                 .font(.system(size: 12, weight: .bold))
-            Text(body)
+            Text(L10n.tr(body))
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

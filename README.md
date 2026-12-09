@@ -26,7 +26,7 @@ DropSqueeze is a menu bar utility that compresses screenshots and recordings loc
 
 - Free: up to 15 successful automatic image compressions and 3 successful automatic video compressions per day, plus manual one-file drops.
 - Pro: no automatic daily quotas, batch drops, multiple monitored folders, Retina 2× downscaling, separate clipboard and file WebP output rules, MOV-to-GIF conversion, and PDF compression.
-- StoreKit 2 reads localized product names and prices from the App Store. The app uses these product identifiers:
+- StoreKit 2 supplies product availability, prices, and billing periods. The paywall displays localized names and descriptions for the two known products in the selected app language. The app uses these product identifiers:
   - `com.dropsqueeze.pro.annual` — auto-renewable annual subscription.
   - `com.dropsqueeze.pro.lifetime` — non-consumable lifetime purchase.
 - Purchases are verified using StoreKit transactions. Restore uses `AppStore.sync()` and current entitlements; no payment credentials are handled by the app.
@@ -35,7 +35,7 @@ DropSqueeze is a menu bar utility that compresses screenshots and recordings loc
 
 Open `DropSqueeze.xcodeproj`, select the `DropSqueeze` scheme, and build for macOS 13 or later. The project supports both Apple silicon and Intel Macs.
 
-For a local purchase-flow check, create a StoreKit Configuration in Xcode with the two product identifiers above, assign annual subscription and non-consumable types, and select it under the scheme's Run options. For sandbox purchase testing, create and submit the products in App Store Connect first.
+For a local purchase-flow check, select `DropSqueezeTests/Fixtures/Localization.storekit` under the scheme's Run options. It includes both products and the four target languages; its prices are placeholders for testing only and do not set App Store prices. The checked-in scheme does not enable this fixture by default. For sandbox purchase testing, create and submit the products in App Store Connect first.
 
 ## Before App Store submission
 
@@ -43,6 +43,26 @@ For a local purchase-flow check, create a StoreKit Configuration in Xcode with t
 2. Configure the App Store Connect privacy-policy URL and support contact. The in-app Settings screen includes a local privacy disclosure, but App Store listing metadata still needs a publicly accessible policy URL.
 3. Configure the Developer Team, App Store provisioning, and distribution signing in Xcode. The checked-in target uses local ad-hoc signing for development; that identity cannot be submitted to the Mac App Store.
 4. Complete sandbox purchase, restore, quota, folder-bookmark, and release smoke checks on supported macOS versions before submitting.
+
+The App Store purchase sheet and product listing use App Store Connect metadata, independently of the app's language setting. Configure and verify all four localizations for both products there:
+
+| Language | Annual subscription | Lifetime purchase |
+| --- | --- | --- |
+| 简体中文 | Pro 年度订阅 | Pro 终身买断 |
+| 繁體中文 | Pro 年度訂閱 | Pro 終身買斷 |
+| English | Pro annual subscription | Pro lifetime purchase |
+| 日本語 | Pro 年間サブスクリプション | Pro 買い切り |
+
+Suggested product descriptions:
+
+| Language | Annual subscription | Lifetime purchase |
+| --- | --- | --- |
+| 简体中文 | 订阅期间享有全部 Pro 功能。 | 一次购买，永久享有全部 Pro 功能。 |
+| 繁體中文 | 訂閱期間享有全部 Pro 功能。 | 一次購買，永久享有全部 Pro 功能。 |
+| English | Enjoy all Pro features while subscribed. | Buy once and enjoy all Pro features for life. |
+| 日本語 | サブスクリプション期間中はすべての Pro 機能を利用できます。 | 一度の購入ですべての Pro 機能を無期限に利用できます。 |
+
+Configure the descriptions, subscription period, and prices in App Store Connect, then check the system purchase sheet in a sandbox account for each language. The locally bundled translations cannot change Apple's purchase sheet.
 
 ## Privacy and permissions
 

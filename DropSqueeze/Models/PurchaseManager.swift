@@ -6,6 +6,22 @@ enum ProProductID {
     static let annual = "com.dropsqueeze.pro.annual"
     static let lifetime = "com.dropsqueeze.pro.lifetime"
     static let all = [annual, lifetime]
+
+    @MainActor static func localizedName(_ id: String) -> String? {
+        switch id {
+        case annual: return L10n.tr("Pro 年度订阅")
+        case lifetime: return L10n.tr("Pro 终身买断")
+        default: return nil
+        }
+    }
+
+    @MainActor static func localizedDescription(_ id: String) -> String? {
+        switch id {
+        case annual: return L10n.tr("订阅期间享有全部 Pro 功能。")
+        case lifetime: return L10n.tr("一次购买，永久享有全部 Pro 功能。")
+        default: return nil
+        }
+    }
 }
 
 @MainActor
@@ -14,7 +30,23 @@ final class PurchaseManager: ObservableObject {
     @Published private(set) var isPro = false
     @Published private(set) var isLoadingProducts = false
     @Published private(set) var isPurchasing = false
-    @Published private(set) var statusMessage: String?
+    private struct PurchaseStatus {
+        let key: String
+        let error: Error?
+    }
+    @Published private var status: PurchaseStatus?
+    private(set) var statusMessage: String? {
+        get {
+            guard let status else { return nil }
+            if let error = status.error { return L10n.tr(status.key, error.localizedDescription) }
+            return L10n.tr(status.key)
+        }
+        set { status = newValue.map { PurchaseStatus(key: $0, error: nil) } }
+    }
+
+    private func setStatus(_ key: String, error: Error) {
+        status = PurchaseStatus(key: key, error: error)
+    }
 
     var onEntitlementChanged: ((Bool) -> Void)?
 
@@ -46,7 +78,7 @@ final class PurchaseManager: ObservableObject {
                 statusMessage = "商店暂时没有可用的 Pro 商品，请稍后重试。"
             }
         } catch {
-            statusMessage = "无法加载 App Store 商品：\(error.localizedDescription)"
+            setStatus("无法加载 App Store 商品：%@", error: error)
         }
     }
 
@@ -77,7 +109,7 @@ final class PurchaseManager: ObservableObject {
                 statusMessage = "App Store 返回了未知购买状态。"
             }
         } catch {
-            statusMessage = "购买未完成：\(error.localizedDescription)"
+            setStatus("购买未完成：%@", error: error)
         }
     }
 
@@ -90,7 +122,7 @@ final class PurchaseManager: ObservableObject {
             await refreshEntitlements()
             statusMessage = isPro ? "已恢复 Pro 购买。" : "没有找到可恢复的 Pro 购买。"
         } catch {
-            statusMessage = "无法恢复购买：\(error.localizedDescription)"
+            setStatus("无法恢复购买：%@", error: error)
         }
     }
 
@@ -114,7 +146,7 @@ final class PurchaseManager: ObservableObject {
                 await refreshEntitlements()
                 await transaction.finish()
             } catch {
-                statusMessage = "无法验证 App Store 交易：\(error.localizedDescription)"
+                setStatus("无法验证 App Store 交易：%@", error: error)
             }
         }
     }

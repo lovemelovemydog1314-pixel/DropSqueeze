@@ -38,7 +38,11 @@ final class VisionTextExtractor {
             }
             request.recognitionLevel = .accurate
             request.usesLanguageCorrection = true
-            request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
+            let supportedLanguages = (try? request.supportedRecognitionLanguages()) ?? []
+            let languages = ["zh-Hans", "zh-Hant", "en-US", "ja-JP"].filter(supportedLanguages.contains)
+            if !languages.isEmpty {
+                request.recognitionLanguages = languages
+            }
 
             let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
             DispatchQueue.global(qos: .userInitiated).async {

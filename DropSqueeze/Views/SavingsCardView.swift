@@ -117,6 +117,10 @@ struct SavingsCardView: View {
 struct SavingsCardGraphic: View {
     @ObservedObject var model: AppModel
 
+    private var estimatedPhotoCount: Int {
+        model.totalSavedBytes > 0 ? max(1, Int(model.totalSavedBytes / 5_000_000)) : 0
+    }
+
     var body: some View {
         ZStack {
             // Dark Titanium Base
@@ -189,7 +193,7 @@ struct SavingsCardGraphic: View {
                 HStack(spacing: 10) {
                     metricBlock(
                         title: L10n.tr("总处理项"),
-                        value: "\(model.totalCompressionCount) \(L10n.tr("items_unit"))",
+                        value: model.totalCompressionCount == 1 ? L10n.tr("1 项") : L10n.tr("%d 项", model.totalCompressionCount),
                         icon: "square.stack.3d.down.right.fill"
                     )
                     metricBlock(
@@ -199,7 +203,7 @@ struct SavingsCardGraphic: View {
                     )
                     metricBlock(
                         title: L10n.tr("释放原图约"),
-                        value: L10n.tr("约 %d 张", max(1, model.totalSavedBytes / 5_000_000)),
+                        value: estimatedPhotoCount == 1 ? L10n.tr("约 1 张") : L10n.tr("约 %d 张", estimatedPhotoCount),
                         icon: "photo.stack.fill"
                     )
                 }

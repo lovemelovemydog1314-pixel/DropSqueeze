@@ -16,6 +16,26 @@ public enum AppLanguage: String, CaseIterable, Identifiable {
     case it = "it"
     case ptBR = "pt-BR"
 
+    static func preferred(defaults: UserDefaults = .standard, preferredLanguages: [String] = Locale.preferredLanguages) -> AppLanguage {
+        if let saved = defaults.string(forKey: "DropSqueeze.AppLanguage"), let language = AppLanguage(rawValue: saved) {
+            return language
+        }
+        for language in preferredLanguages {
+            let pref = language.lowercased()
+            if pref.hasPrefix("zh-hant") || pref.hasPrefix("zh-tw") || pref.hasPrefix("zh-hk") || pref.hasPrefix("zh-mo") { return .zhHant }
+            if pref.hasPrefix("zh") { return .zhHans }
+            if pref.hasPrefix("en") { return .en }
+            if pref.hasPrefix("ja") { return .ja }
+            if pref.hasPrefix("ko") { return .ko }
+            if pref.hasPrefix("de") { return .de }
+            if pref.hasPrefix("fr") { return .fr }
+            if pref.hasPrefix("es") { return .esES }
+            if pref.hasPrefix("it") { return .it }
+            if pref.hasPrefix("pt") { return .ptBR }
+        }
+        return .en
+    }
+
     public var id: String { rawValue }
 
     public var displayName: String {
@@ -50,33 +70,7 @@ public final class LocalizationManager: ObservableObject {
     private var currentBundle: Bundle?
 
     public init() {
-        if let saved = UserDefaults.standard.string(forKey: "DropSqueeze.AppLanguage"),
-           let lang = AppLanguage(rawValue: saved) {
-            self.currentLanguage = lang
-        } else {
-            let pref = Locale.preferredLanguages.first ?? "zh-Hans"
-            if pref.starts(with: "zh-Hant") || pref.starts(with: "zh-TW") || pref.starts(with: "zh-HK") {
-                self.currentLanguage = .zhHant
-            } else if pref.starts(with: "zh") {
-                self.currentLanguage = .zhHans
-            } else if pref.starts(with: "ja") {
-                self.currentLanguage = .ja
-            } else if pref.starts(with: "ko") {
-                self.currentLanguage = .ko
-            } else if pref.starts(with: "de") {
-                self.currentLanguage = .de
-            } else if pref.starts(with: "fr") {
-                self.currentLanguage = .fr
-            } else if pref.starts(with: "es") {
-                self.currentLanguage = .esES
-            } else if pref.starts(with: "it") {
-                self.currentLanguage = .it
-            } else if pref.starts(with: "pt") {
-                self.currentLanguage = .ptBR
-            } else {
-                self.currentLanguage = .en
-            }
-        }
+        self.currentLanguage = AppLanguage.preferred()
         updateBundle()
     }
 
@@ -99,9 +93,12 @@ public final class LocalizationManager: ObservableObject {
 
     public func tr(_ key: String, lang: AppLanguage, args: [CVarArg] = []) -> String {
         var format = LocalizedStringsTable.table[key]?[lang]
-        if format == nil, let currentBundle {
-            let localized = currentBundle.localizedString(forKey: key, value: nil, table: nil)
-            if localized != key {
+        if format == nil {
+            let bundle = lang == currentLanguage ? currentBundle :
+                Bundle.main.path(forResource: lang.rawValue, ofType: "lproj").flatMap(Bundle.init(path:))
+            let missing = "\u{0}missing-localization\u{0}"
+            let localized = bundle?.localizedString(forKey: key, value: missing, table: nil)
+            if let localized, localized != missing {
                 format = localized
             }
         }
@@ -110,6 +107,19 @@ public final class LocalizationManager: ObservableObject {
             return template
         }
         return String(format: template, arguments: args)
+    }
+}
+
+// Error descriptions may be requested from background compression tasks or by Shortcuts.
+// Resolve from the persisted selection without accessing the main-actor observable object.
+enum BackgroundLocalization {
+    static func tr(_ key: String, _ args: CVarArg...) -> String {
+        let language = AppLanguage.preferred()
+        let bundle = Bundle.main.path(forResource: language.rawValue, ofType: "lproj").flatMap(Bundle.init(path:))
+        let missing = "\u{0}missing-localization\u{0}"
+        let localized = bundle?.localizedString(forKey: key, value: missing, table: nil)
+        let template = (localized != nil && localized != missing) ? localized! : key
+        return args.isEmpty ? template : String(format: template, arguments: args)
     }
 }
 
@@ -217,11 +227,11 @@ struct LocalizedStringsTable {
         ],
         "留空关闭": [
             .de: "Freilassen zum Deaktivieren",
-            .en: "Leave blank to disable",
+            .en: "Blank: off",
             .esES: "Dejar vacío para desactivar",
             .fr: "Laisser vide pour désactiver",
             .it: "Lascia vuoto per disattivare",
-            .ja: "無効にするには空白のまま",
+            .ja: "空欄: 無効",
             .ko: "비워두면 비활성화",
             .ptBR: "Deixe em branco para desativar",
             .zhHans: "留空关闭",
@@ -702,7 +712,7 @@ struct LocalizedStringsTable {
             .esES: "DropSqueeze Pro Desbloqueado",
             .fr: "DropSqueeze Pro Débloqué",
             .it: "DropSqueeze Pro Sbloccato",
-            .ja: "DropSqueeze Pro 解除済み",
+            .ja: "DropSqueeze Pro が有効です",
             .ko: "DropSqueeze Pro 잠금 해제됨",
             .ptBR: "DropSqueeze Pro Desbloqueado",
             .zhHans: "DropSqueeze Pro 已解锁",
@@ -2138,11 +2148,11 @@ struct LocalizedStringsTable {
         ],
         "留空使用预设": [
             .de: "Leer für Standard",
-            .en: "Leave empty for preset",
+            .en: "Blank: preset",
             .esES: "Vacío para predeterminado",
             .fr: "Laisser vide",
             .it: "Vuoto per predefinito",
-            .ja: "空欄でプリセット適用",
+            .ja: "空欄: 既定",
             .ko: "비워두면 프리셋 사용",
             .ptBR: "Vazio para padrão",
             .zhHans: "留空使用预设",
@@ -2406,7 +2416,7 @@ struct LocalizedStringsTable {
             .esES: "Desbloquear DropSqueeze Pro",
             .fr: "Débloquer DropSqueeze Pro",
             .it: "Sblocca DropSqueeze Pro",
-            .ja: "DropSqueeze Proを解除",
+            .ja: "DropSqueeze Pro を有効化",
             .ko: "DropSqueeze Pro 잠금 해제",
             .ptBR: "Desbloquear DropSqueeze Pro",
             .zhHans: "解锁 DropSqueeze Pro",
@@ -2418,7 +2428,7 @@ struct LocalizedStringsTable {
             .esES: "Desbloquear compresión PDF",
             .fr: "Débloquer compression PDF",
             .it: "Sblocca compressione PDF",
-            .ja: "PDF高度圧縮を解除",
+            .ja: "高度な PDF 圧縮を有効化",
             .ko: "PDF 고급 압축 잠금 해제",
             .ptBR: "Desbloquear compactação PDF",
             .zhHans: "解锁 PDF 高级压缩",
@@ -2430,7 +2440,7 @@ struct LocalizedStringsTable {
             .esES: "Desbloquear Pro · %@ ahorrados esta semana",
             .fr: "Débloquer Pro · %@ économisés cette semaine",
             .it: "Sblocca Pro · %@ risparmiati questa settimana",
-            .ja: "Pro解除 · 今週 %@ 削減",
+            .ja: "Pro を有効化 · 今週 %@ 削減",
             .ko: "Pro 잠금 해제 · 이번 주 %@ 절약",
             .ptBR: "Desbloquear Pro · %@ economizados esta semana",
             .zhHans: "解锁 Pro · 本周已省 %@",

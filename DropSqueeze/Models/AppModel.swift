@@ -16,15 +16,15 @@ struct MediaTechnicalDetails: Codable, Equatable {
     let pageCount: Int?
 
     var summary: String {
-        var values = [format]
+        var values = [BackgroundLocalization.tr(format)]
         if let width, let height { values.append("\(width) × \(height)") }
-        if let videoCodec { values.append(videoCodec) }
+        if let videoCodec { values.append(BackgroundLocalization.tr(videoCodec)) }
         if let framesPerSecond {
             let roundedFrameRate = framesPerSecond.rounded()
             values.append("\(Int(roundedFrameRate)) fps")
         }
-        if let audioTrackCount { values.append(audioTrackCount == 0 ? "无音轨" : "含音轨") }
-        if let pageCount { values.append("\(pageCount) 页") }
+        if let audioTrackCount { values.append(BackgroundLocalization.tr(audioTrackCount == 0 ? "无音轨" : "含音轨")) }
+        if let pageCount { values.append(pageCount == 1 ? BackgroundLocalization.tr("1 页") : BackgroundLocalization.tr("%d 页", pageCount)) }
         return values.joined(separator: " · ")
     }
 
@@ -316,6 +316,7 @@ struct CompressionQueueJob: Identifiable {
     var state: CompressionQueueState
     var progress: Double?
     var detail: String?
+    var localizedDetail: (@MainActor () -> String)?
     var startedAt: Date?
     var finishedAt: Date?
     var profileIdentifier = CompressionProfileReference.currentIdentifier
@@ -337,12 +338,12 @@ enum ShortcutCompressionError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .batchRequiresPro: return "快捷指令批量压缩需要 DropSqueeze Pro。"
-        case .pdfRequiresPro: return "PDF 压缩需要 DropSqueeze Pro。"
-        case .selectedProfileUnavailable: return "所选压缩配置已删除，请在快捷指令中重新选择。"
-        case .selectedFeatureRequiresPro: return "此压缩配置包含 Pro 功能，请升级后继续。"
-        case .invalidMaximumSize: return "图片体积上限需为 0.1–5000 MB，视频上限需为 1–5000 MB。"
-        case .noSupportedFiles: return "没有生成压缩副本；请检查文件格式或选择更大的输出预设。"
+        case .batchRequiresPro: return BackgroundLocalization.tr("快捷指令批量压缩需要 DropSqueeze Pro。")
+        case .pdfRequiresPro: return BackgroundLocalization.tr("PDF 压缩需要 DropSqueeze Pro。")
+        case .selectedProfileUnavailable: return BackgroundLocalization.tr("所选压缩配置已删除，请在快捷指令中重新选择。")
+        case .selectedFeatureRequiresPro: return BackgroundLocalization.tr("此压缩配置包含 Pro 功能，请升级后继续。")
+        case .invalidMaximumSize: return BackgroundLocalization.tr("图片体积上限需为 0.1–5000 MB，视频上限需为 1–5000 MB。")
+        case .noSupportedFiles: return BackgroundLocalization.tr("没有生成压缩副本；请检查文件格式或选择更大的输出预设。")
         }
     }
 }
@@ -372,7 +373,41 @@ private actor FileProcessingGate {
 final class AppModel: ObservableObject {
     static weak var shared: AppModel?
 
-    @Published private(set) var statusMessage = "拖入图片或视频即可压缩"
+    private enum StatusArgument {
+        case text(String)
+        case localized(String)
+        case integer(Int)
+        case error(Error)
+
+        @MainActor var value: CVarArg {
+            switch self {
+            case .text(let value): return value
+            case .localized(let key): return L10n.tr(key)
+            case .integer(let value): return value
+            case .error(let error): return error.localizedDescription
+            }
+        }
+    }
+
+    private struct StatusText {
+        var key: String
+        var arguments: [StatusArgument] = []
+    }
+
+    @Published private var statusText = StatusText(key: "拖入图片或视频即可压缩")
+    private(set) var statusMessage: String {
+        get { Self.localizedStatus(statusText) }
+        set { statusText = StatusText(key: newValue) }
+    }
+
+    private static func localizedStatus(_ status: StatusText) -> String {
+        LocalizationManager.shared.tr(status.key, lang: LocalizationManager.shared.currentLanguage,
+                                      args: status.arguments.map(\.value))
+    }
+
+    private func setStatus(_ key: String, _ arguments: StatusArgument...) {
+        statusText = StatusText(key: key, arguments: arguments)
+    }
     @Published private(set) var history: [HistoryItem] = []
     @Published private(set) var monitoredFolders: [MonitoredFolder] = []
     @Published private(set) var outputFolderURL: URL?
@@ -561,7 +596,7 @@ final class AppModel: ObservableObject {
             statusMessage = "无法将内容放回剪贴板"
             return
         }
-        statusMessage = "已放回剪贴板：\(item.displayName)"
+        setStatus("已放回剪贴板：%@", .text(item.displayName))
     }
 
     func removeClipboardCollectionItem(_ item: ClipboardCollectionItem) {
@@ -588,7 +623,7 @@ final class AppModel: ObservableObject {
 
     func setVideoOutputPreset(_ preset: VideoOutputPreset) {
         settings.setVideoOutputPreset(preset)
-        statusMessage = "视频输出预设已设为：\(preset.title)"
+        setStatus("视频输出预设已设为：%@", .localized(preset.title))
     }
 
     func applyCompressionScenario(_ scenario: CompressionScenario) {
@@ -602,7 +637,7 @@ final class AppModel: ObservableObject {
             return
         }
         settings.applyScenario(scenario)
-        statusMessage = "已应用预设：\(scenario.title)"
+        setStatus("已应用预设：%@", .localized(scenario.title))
     }
 
     func applySavedProfile(_ profile: SavedCompressionProfile) {
@@ -615,7 +650,7 @@ final class AppModel: ObservableObject {
             return
         }
         settings.apply(profile)
-        statusMessage = "已应用配置：\(profile.name)"
+        setStatus("已应用配置：%@", .text(profile.name))
     }
 
     func setImageFileOutputFormat(_ format: ImageFileOutputFormat) {
@@ -631,7 +666,7 @@ final class AppModel: ObservableObject {
             }
         }
         settings.setImageFileOutputFormat(format)
-        statusMessage = "文件图片输出格式已设为：\(format.title)"
+        setStatus("文件图片输出格式已设为：%@", .localized(format.title))
     }
 
     func setNotificationsEnabled(_ enabled: Bool) {
@@ -663,9 +698,9 @@ final class AppModel: ObservableObject {
         }
 
         let panel = NSOpenPanel()
-        panel.title = "选择截图和录屏监控文件夹"
-        panel.message = "只会处理名称像截图或录屏的图片，以及录屏 MOV。"
-        panel.prompt = "添加文件夹"
+        panel.title = L10n.tr("选择截图和录屏监控文件夹")
+        panel.message = L10n.tr("只会处理名称像截图或录屏的图片，以及录屏 MOV。")
+        panel.prompt = L10n.tr("添加文件夹")
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
@@ -689,11 +724,13 @@ final class AppModel: ObservableObject {
             if settings.folderMonitoringEnabled && didStart {
                 installFolderWatcher(for: folder, url: url)
             }
-            statusMessage = settings.folderMonitoringEnabled
-                ? "已添加监控：\(url.lastPathComponent)"
-                : "已添加文件夹；开启文件夹监控后生效"
+            if settings.folderMonitoringEnabled {
+                setStatus("已添加监控：%@", .text(url.lastPathComponent))
+            } else {
+                statusMessage = "已添加文件夹；开启文件夹监控后生效"
+            }
         } catch {
-            statusMessage = "无法保存文件夹授权：\(error.localizedDescription)"
+            setStatus("无法保存文件夹授权：%@", .error(error))
         }
     }
 
@@ -703,9 +740,9 @@ final class AppModel: ObservableObject {
         defer { if startedCurrentFolderAccess { currentFolder?.stopAccessingSecurityScopedResource() } }
 
         let panel = NSOpenPanel()
-        panel.title = "选择压缩结果保存位置"
-        panel.message = "所有文件压缩结果会保存到此文件夹；原文件保持不变。"
-        panel.prompt = "使用此文件夹"
+        panel.title = L10n.tr("选择压缩结果保存位置")
+        panel.message = L10n.tr("所有文件压缩结果会保存到此文件夹；原文件保持不变。")
+        panel.prompt = L10n.tr("使用此文件夹")
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
@@ -722,9 +759,9 @@ final class AppModel: ObservableObject {
             outputFolderURL = url
             requiresOutputFolderAuthorization = false
             defaults.set(data, forKey: outputFolderBookmarkKey)
-            statusMessage = "压缩结果将保存到：\(url.lastPathComponent)"
+            setStatus("压缩结果将保存到：%@", .text(url.lastPathComponent))
         } catch {
-            statusMessage = "无法保存输出文件夹授权：\(error.localizedDescription)"
+            setStatus("无法保存输出文件夹授权：%@", .error(error))
         }
     }
 
@@ -739,7 +776,7 @@ final class AppModel: ObservableObject {
         stopFolderWatcher(id: folder.id)
         folderBookmarks.removeAll { $0.id == folder.id }
         persistFolderBookmarks()
-        statusMessage = "已移除文件夹：\(folder.displayName)"
+        setStatus("已移除文件夹：%@", .text(folder.displayName))
     }
 
     func updateFolderRule(_ id: UUID, rule: FolderWatchRule) {
@@ -807,6 +844,7 @@ final class AppModel: ObservableObject {
             $0.state = .cancelled
             $0.finishedAt = Date()
             $0.detail = "已从队列移除"
+            $0.localizedDetail = nil
         }
         queuedFileCount = manualFileQueue.count
         completeManualQueueItem(item, outcome: nil)
@@ -843,6 +881,7 @@ final class AppModel: ObservableObject {
             $0.state = .queued
             $0.progress = nil
             $0.detail = "等待重试"
+            $0.localizedDetail = nil
             $0.startedAt = nil
             $0.finishedAt = nil
         }
@@ -866,6 +905,7 @@ final class AppModel: ObservableObject {
                 $0.state = .cancelled
                 $0.finishedAt = Date()
                 $0.detail = "剩余任务已停止"
+                $0.localizedDetail = nil
             }
             completeManualQueueItem(item, outcome: nil)
         }
@@ -889,10 +929,11 @@ final class AppModel: ObservableObject {
                 $0.startedAt = Date()
                 $0.progress = nil
                 $0.detail = nil
+                $0.localizedDetail = nil
             }
             updateQueueEstimate()
             let startedAt = Date()
-            statusMessage = "正在压缩：\(item.url.lastPathComponent)"
+            setStatus("正在压缩：%@", .text(item.url.lastPathComponent))
             let outcome = await processFile(
                 item.url,
                 source: .manualDrop,
@@ -903,13 +944,23 @@ final class AppModel: ObservableObject {
                     Task { @MainActor [weak self] in self?.updateQueueProgress(item.id, progress: progress) }
                 }
             ).outcome
-            let cancelled = statusMessage.hasPrefix("已取消：")
-            updateQueueJob(item.id) {
-                $0.state = outcome != nil ? .completed : (cancelled ? .cancelled : .skipped)
-                $0.finishedAt = Date()
-                $0.progress = outcome == nil ? nil : 1
-                $0.detail = outcome.map { "节省 \(formattedSize($0.originalBytes - $0.resultBytes))" }
-                    ?? (cancelled ? "已取消" : statusMessage)
+            let cancelled = statusText.key == "已取消：%@"
+            let finishedStatus = statusText
+            let savedSize = outcome.map { formattedSize($0.originalBytes - $0.resultBytes) }
+            let detailProvider: (@MainActor () -> String)?
+            if cancelled {
+                detailProvider = nil
+            } else if let savedSize {
+                detailProvider = { L10n.tr("节省 %@", savedSize) }
+            } else {
+                detailProvider = { Self.localizedStatus(finishedStatus) }
+            }
+            updateQueueJob(item.id) { job in
+                job.state = outcome != nil ? .completed : (cancelled ? .cancelled : .skipped)
+                job.finishedAt = Date()
+                job.progress = outcome == nil ? nil : 1
+                job.detail = cancelled ? "已取消" : nil
+                job.localizedDetail = detailProvider
             }
             completedQueueDurations.append(Date().timeIntervalSince(startedAt))
             completedQueueDurations = Array(completedQueueDurations.suffix(20))
@@ -926,7 +977,7 @@ final class AppModel: ObservableObject {
     private func expandDroppedFiles(_ urls: [URL]) -> [DroppedMediaFile] {
         let results = BatchMediaFileScanner.expand(urls)
         if results.count == BatchMediaFileScanner.defaultMaximumFiles {
-            statusMessage = "已加入前 \(BatchMediaFileScanner.defaultMaximumFiles) 个支持的文件；超出部分未加入队列"
+            setStatus("已加入前 %d 个支持的文件；超出部分未加入队列", .integer(BatchMediaFileScanner.defaultMaximumFiles))
         } else if results.isEmpty {
             statusMessage = "没有找到支持的图片、视频或 PDF 文件"
         }
@@ -1291,7 +1342,7 @@ final class AppModel: ObservableObject {
             record(itemRecord)
             succeeded = true
             let percent = savingPercent(originalBytes: Int64(result.originalByteCount), resultBytes: Int64(result.data.count))
-            statusMessage = "已省 \(percent)% · \(formattedSize(Int64(result.originalByteCount))) → \(formattedSize(Int64(result.data.count)))"
+            setStatus("已省 %d%% · %@ → %@", .integer(percent), .text(formattedSize(Int64(result.originalByteCount))), .text(formattedSize(Int64(result.data.count))))
             sendCompressionNotice(.clipboard(
                 fileCount: 1,
                 originalBytes: Int64(result.originalByteCount),
@@ -1305,7 +1356,7 @@ final class AppModel: ObservableObject {
             }
             showFloatingPillHandler?()
         } catch {
-            statusMessage = "剪贴板图片未处理：\(error.localizedDescription)"
+            setStatus("剪贴板图片未处理：%@", .error(error))
         }
         finishClipboardTask()
     }
@@ -1339,7 +1390,7 @@ final class AppModel: ObservableObject {
             let originalBytes = outcomes.reduce(Int64(0)) { $0 + $1.originalBytes }
             let resultBytes = outcomes.reduce(Int64(0)) { $0 + $1.resultBytes }
             let percent = savingPercent(originalBytes: originalBytes, resultBytes: resultBytes)
-            statusMessage = "已省 \(percent)% · \(formattedSize(originalBytes)) → \(formattedSize(resultBytes))，可直接粘贴压缩副本"
+            setStatus("已省 %d%% · %@ → %@，可直接粘贴压缩副本", .integer(percent), .text(formattedSize(originalBytes)), .text(formattedSize(resultBytes)))
             sendCompressionNotice(.clipboard(
                 fileCount: outcomes.count,
                 originalBytes: originalBytes,
@@ -1380,7 +1431,7 @@ final class AppModel: ObservableObject {
         let isVideo = ext == "mov" || ext == "mp4" || ext == "m4v"
         let isPDF = ext == "pdf"
         guard isImage || isVideo || isPDF else {
-            if reportStatus { statusMessage = "暂不支持 \(url.pathExtension.uppercased())" }
+            if reportStatus { setStatus("暂不支持 %@", .text(url.pathExtension.uppercased())) }
             return .rejected
         }
         // Automatic retries must stay quiet; the user already saw the paywall prompt.
@@ -1497,7 +1548,7 @@ final class AppModel: ObservableObject {
                     try PDFCompressor.compressFile(at: url, outputDirectory: outputDirectory)
                 }.value
                 guard let compressed else {
-                    if reportStatus { statusMessage = "\(url.lastPathComponent)：没有更小的结果，原件保留" }
+                    if reportStatus { setStatus("%@：没有更小的结果，原件保留", .text(url.lastPathComponent)) }
                     return .unchanged
                 }
                 outputURL = compressed.outputURL
@@ -1509,7 +1560,7 @@ final class AppModel: ObservableObject {
                     return (try SVGCompressor.writeCompressedSVG(compressed, beside: url, in: outputDirectory), compressed)
                 }.value
                 guard let (writtenURL, compressed) = output else {
-                    if reportStatus { statusMessage = "\(url.lastPathComponent)：没有更小的结果，原件保留" }
+                    if reportStatus { setStatus("%@：没有更小的结果，原件保留", .text(url.lastPathComponent)) }
                     return .unchanged
                 }
                 outputURL = writtenURL
@@ -1551,7 +1602,7 @@ final class AppModel: ObservableObject {
                     return (try ImageCompressor.writeCompressedFile(compressed, beside: url, in: outputDirectory), compressed)
                 }.value
                 guard let (writtenURL, compressed) = output else {
-                    if reportStatus { statusMessage = "\(url.lastPathComponent)：没有更小的结果，原件保留" }
+                    if reportStatus { setStatus("%@：没有更小的结果，原件保留", .text(url.lastPathComponent)) }
                     return .unchanged
                 }
                 outputURL = writtenURL
@@ -1610,11 +1661,11 @@ final class AppModel: ObservableObject {
             succeeded = true
             if reportStatus {
                 if didConvertImageFormat {
-                    statusMessage = "图片格式已转换：\(outputURL.lastPathComponent)"
+                    setStatus("图片格式已转换：%@", .text(outputURL.lastPathComponent))
                 } else {
                     let percent = savingPercent(originalBytes: originalSize, resultBytes: resultSize)
                     let mediaLabel = isPDF ? "PDF" : (isImage ? "图片" : "视频")
-                    statusMessage = "\(mediaLabel)已省 \(percent)%：\(outputURL.lastPathComponent)"
+                    setStatus("%@已省 %d%%：%@", .localized(mediaLabel), .integer(percent), .text(outputURL.lastPathComponent))
                 }
             }
             let outcome = FileCompressionOutcome(
@@ -1636,9 +1687,9 @@ final class AppModel: ObservableObject {
             if reportStatus {
                 if let videoError = error as? VideoTranscodingError,
                    case .cancelled = videoError {
-                    statusMessage = "已取消：\(url.lastPathComponent)"
+                    setStatus("已取消：%@", .text(url.lastPathComponent))
                 } else {
-                    statusMessage = "\(url.lastPathComponent)：\(error.localizedDescription)"
+                    setStatus("%@：%@", .text(url.lastPathComponent), .error(error))
                 }
             }
             return Self.isTransientFailure(error) ? .retryable : .rejected
@@ -1698,7 +1749,7 @@ final class AppModel: ObservableObject {
         for folder in folderBookmarks {
             if !purchaseManager.isPro, !directoryWatchers.isEmpty { break }
             guard let (url, refreshedData) = Self.resolveBookmark(folder.bookmarkData) else {
-                statusMessage = "监控文件夹授权已失效：\(folder.path)"
+                setStatus("监控文件夹授权已失效：%@", .text(folder.path))
                 continue
             }
             if refreshedData != folder.bookmarkData,
@@ -1718,7 +1769,7 @@ final class AppModel: ObservableObject {
         guard directoryWatchers[folder.id] == nil else { return }
         let startedAccess = url.startAccessingSecurityScopedResource()
         guard startedAccess else {
-            statusMessage = "无法持续访问此文件夹，请重新选择：\(url.lastPathComponent)"
+            setStatus("无法持续访问此文件夹，请重新选择：%@", .text(url.lastPathComponent))
             return
         }
 
@@ -1728,12 +1779,12 @@ final class AppModel: ObservableObject {
         }
         guard watcher.start() else {
             url.stopAccessingSecurityScopedResource()
-            statusMessage = "无法监控此文件夹，请重新授权：\(url.lastPathComponent)"
+            setStatus("无法监控此文件夹，请重新授权：%@", .text(url.lastPathComponent))
             return
         }
         directoryWatchers[folder.id] = watcher
         scopedFolderURLs[folder.id] = url
-        statusMessage = "正在监控：\(url.lastPathComponent)"
+        setStatus("正在监控：%@", .text(url.lastPathComponent))
     }
 
     /// Compresses files reported by a folder watcher and answers which ones deserve another try.
@@ -1745,7 +1796,7 @@ final class AppModel: ObservableObject {
         guard settings.folderMonitoringEnabled, !events.isEmpty else { return [] }
         let profile = folder.rule.resolvedCompressionProfile(savedProfiles: settings.savedProfiles)
         if !folder.rule.usesCurrentCompressionProfile, profile == nil {
-            statusMessage = "监控文件夹配置已删除，请为 \(directory.lastPathComponent) 选择其他配置"
+            setStatus("监控文件夹配置已删除，请为 %@ 选择其他配置", .text(directory.lastPathComponent))
             return []
         }
 

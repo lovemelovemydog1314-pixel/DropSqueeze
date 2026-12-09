@@ -37,14 +37,14 @@ enum GIFGenerationError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .noVideoTrack: return "视频没有可用画面"
-        case .tooLong: return "GIF 转换仅支持 15 秒以内的视频片段"
-        case .readerUnavailable(let message): return message
-        case .noFrames: return "无法从视频读取画面"
-        case .exportFailed: return "GIF 编码失败"
-        case .outputNotSmaller: return "GIF 结果没有更小，已保留原视频"
-        case .invalidOptions: return "GIF 帧率须为 1–30 fps，长边须为 128–1280 像素"
-        case .cancelled: return "GIF 导出已取消"
+        case .noVideoTrack: return BackgroundLocalization.tr("视频没有可用画面")
+        case .tooLong: return BackgroundLocalization.tr("GIF 转换仅支持 15 秒以内的视频片段")
+        case .readerUnavailable(let message): return BackgroundLocalization.tr(message)
+        case .noFrames: return BackgroundLocalization.tr("无法从视频读取画面")
+        case .exportFailed: return BackgroundLocalization.tr("GIF 编码失败")
+        case .outputNotSmaller: return BackgroundLocalization.tr("GIF 结果没有更小，已保留原视频")
+        case .invalidOptions: return BackgroundLocalization.tr("GIF 帧率须为 1–30 fps，长边须为 128–1280 像素")
+        case .cancelled: return BackgroundLocalization.tr("GIF 导出已取消")
         }
     }
 }

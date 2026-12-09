@@ -160,7 +160,7 @@ struct VideoTrimRange: Sendable, Equatable {
 enum VideoTrimRangeError: LocalizedError {
     case invalidRange
 
-    var errorDescription: String? { "片段范围无效，请至少选择 0.25 秒且不要超出视频时长" }
+    var errorDescription: String? { BackgroundLocalization.tr("片段范围无效，请至少选择 0.25 秒且不要超出视频时长") }
 }
 
 final class ExportSessionBox: @unchecked Sendable {
@@ -215,12 +215,12 @@ enum VideoTranscodingError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .cannotCreateExport: return "此视频无法转码"
-        case .exportFailed(let message): return message
-        case .outputNotSmaller: return "转码结果没有更小，已保留原视频"
-        case .outputExceedsLimit: return "视频无法压到所选大小，请选择更大的目标体积"
-        case .cancelled: return "视频压缩已取消"
-        case .invalidTrimRange: return "剪辑片段范围无效，请重新选择"
+        case .cannotCreateExport: return BackgroundLocalization.tr("此视频无法转码")
+        case .exportFailed(let message): return BackgroundLocalization.tr(message)
+        case .outputNotSmaller: return BackgroundLocalization.tr("转码结果没有更小，已保留原视频")
+        case .outputExceedsLimit: return BackgroundLocalization.tr("视频无法压到所选大小，请选择更大的目标体积")
+        case .cancelled: return BackgroundLocalization.tr("视频压缩已取消")
+        case .invalidTrimRange: return BackgroundLocalization.tr("剪辑片段范围无效，请重新选择")
         }
     }
 }
@@ -258,7 +258,7 @@ enum VideoTranscoder {
                 asset = try await videoOnlyComposition(from: sourceAsset)
             }
         } catch {
-            throw VideoTranscodingError.exportFailed("无法保留视频轨道：\(error.localizedDescription)")
+            throw VideoTranscodingError.exportFailed(BackgroundLocalization.tr("无法保留视频轨道：%@", error.localizedDescription))
         }
         let fileManager = FileManager.default
         let directory = outputDirectory ?? inputURL.deletingLastPathComponent()
@@ -426,11 +426,11 @@ enum AudioExtractionError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .noAudioTrack: return "此视频没有可提取的音轨"
-        case .cannotCreateExport: return "无法为此视频创建音频导出"
-        case .exportFailed(let message): return message
-        case .invalidTrimRange: return "音频片段范围无效，请重新选择"
-        case .cancelled: return "音频导出已取消"
+        case .noAudioTrack: return BackgroundLocalization.tr("此视频没有可提取的音轨")
+        case .cannotCreateExport: return BackgroundLocalization.tr("无法为此视频创建音频导出")
+        case .exportFailed(let message): return BackgroundLocalization.tr(message)
+        case .invalidTrimRange: return BackgroundLocalization.tr("音频片段范围无效，请重新选择")
+        case .cancelled: return BackgroundLocalization.tr("音频导出已取消")
         }
     }
 }

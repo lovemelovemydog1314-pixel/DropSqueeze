@@ -217,9 +217,11 @@ struct FolderWatchRule: Codable, Equatable {
            Double(size) > Double(maximumFileSizeMB) * 1_000_000 { return false }
         switch scope {
         case .screenshotsAndRecordings:
-            let screenshot = ["screen shot", "screenshot", "截屏", "屏幕快照", "屏幕截图", "屏幕截屏"]
+            let screenshot = ["screen shot", "screenshot", "截屏", "屏幕快照", "屏幕截图", "屏幕截屏",
+                              "截圖", "螢幕快照", "螢幕截圖", "螢幕截屏", "スクリーンショット"]
                 .contains(where: lowerStem.contains)
-            let recording = ["screen recording", "屏幕录制", "录屏"]
+            let recording = ["screen recording", "屏幕录制", "录屏", "螢幕錄製", "螢幕錄影", "螢幕錄屏",
+                             "画面収録", "スクリーン収録"]
                 .contains(where: lowerStem.contains)
             return (screenshot && isImage) || (recording && ext == "mov")
         case .images: return isImage
@@ -247,17 +249,17 @@ struct AutomationWorkflowRecipe: Codable, Identifiable, Equatable {
             || rule.resolvedCompressionProfile(savedProfiles: savedProfiles) != nil
     }
 
-    func summary(savedProfiles: [SavedCompressionProfile]) -> String {
+    @MainActor func summary(savedProfiles: [SavedCompressionProfile]) -> String {
         let profileName: String
         if rule.usesCurrentCompressionProfile {
-            profileName = "当前设置"
+            profileName = L10n.tr("当前设置")
         } else {
-            profileName = rule.resolvedCompressionProfile(savedProfiles: savedProfiles)?.name ?? "配置已删除"
+            profileName = rule.resolvedCompressionProfile(savedProfiles: savedProfiles)?.name ?? L10n.tr("配置已删除")
         }
-        var details = [rule.scope.title, profileName]
-        if rule.includeSubfolders { details.append("含子文件夹") }
+        var details = [L10n.tr(rule.scope.title), profileName]
+        if rule.includeSubfolders { details.append(L10n.tr("含子文件夹")) }
         if !rule.filenameContains.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            details.append("文件名包含「\(rule.filenameContains)」")
+            details.append(L10n.tr("文件名包含「%@」", rule.filenameContains))
         }
         if let maximumFileSizeMB = rule.maximumFileSizeMB, maximumFileSizeMB > 0 {
             details.append("≤ \(maximumFileSizeMB) MB")
@@ -317,6 +319,13 @@ enum PaywallReason: Equatable {
         case .batchCompression: return "批量压缩属于 Pro 功能"
         case .feature(let feature): return "解锁：\(feature.title)"
         }
+    }
+
+    @MainActor var localizedTitle: String {
+        if case .feature(let feature) = self {
+            return L10n.tr("解锁：%@", L10n.tr(feature.title))
+        }
+        return L10n.tr(title)
     }
 
     var detail: String {

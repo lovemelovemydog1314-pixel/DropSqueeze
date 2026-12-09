@@ -188,7 +188,7 @@ struct DropZoneView: View {
         .animation(DesignTokens.quickSpring, value: isTargeted)
         .onDrop(of: [UTType.fileURL], isTargeted: $isTargeted, perform: receiveFiles)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("DropSqueeze 文件压缩区，拖入图片、GIF、PDF、MOV、MP4 或 M4V")
+        .accessibilityLabel(L10n.tr("DropSqueeze 文件压缩区，拖入图片、GIF、PDF、MOV、MP4 或 M4V"))
     }
 
     // MARK: - Subviews
@@ -242,7 +242,7 @@ struct DropZoneView: View {
                         .lineLimit(1)
                     Spacer(minLength: 4)
                     if model.queuedFileCount > 0 {
-                        Text("+\(model.queuedFileCount) 排队")
+                        Text(L10n.tr("+%d 排队", model.queuedFileCount))
                             .foregroundStyle(.tertiary)
                     }
                 }
@@ -260,7 +260,7 @@ struct DropZoneView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         } else {
-            Text(isTargeted ? L10n.tr("支持多文件批量拖入，后台自动按配置压缩") : L10n.tr(model.statusMessage))
+            Text(isTargeted ? L10n.tr("支持多文件批量拖入，后台自动按配置压缩") : model.statusMessage)
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -284,14 +284,14 @@ struct DropZoneView: View {
         HStack(spacing: 6) {
             Menu {
                 ForEach(CompressionScenario.allCases) { scenario in
-                    Button("\(scenario.title)\(scenario.requiredProFeature == nil ? "" : " · Pro") · \(scenario.detail)") {
+                    Button("\(L10n.tr(scenario.title))\(scenario.requiredProFeature == nil ? "" : " · Pro") · \(L10n.tr(scenario.detail))") {
                         model.applyCompressionScenario(scenario)
                     }
                 }
                 if !model.settings.savedProfiles.isEmpty {
                     Divider()
                     ForEach(model.settings.savedProfiles) { profile in
-                        Button("应用：\(profile.name)") { model.applySavedProfile(profile) }
+                        Button(L10n.tr("应用：%@", profile.name)) { model.applySavedProfile(profile) }
                     }
                 }
             } label: {
@@ -335,7 +335,7 @@ struct DropZoneView: View {
     @ViewBuilder
     private var queueSection: some View {
         HStack {
-            Text(model.isManualQueuePaused ? L10n.tr("队列已暂停") : (model.queuedFileCount > 0 ? L10n.tr("队列中还有 %d 个文件", model.queuedFileCount) : L10n.tr("正在处理最后一个文件")))
+            Text(model.isManualQueuePaused ? L10n.tr("队列已暂停") : (model.queuedFileCount > 0 ? (model.queuedFileCount == 1 ? L10n.tr("队列中还有 1 个文件") : L10n.tr("队列中还有 %d 个文件", model.queuedFileCount)) : L10n.tr("正在处理最后一个文件")))
                 .font(.system(size: 10))
                 .foregroundStyle(.tertiary)
             Spacer()

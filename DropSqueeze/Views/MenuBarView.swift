@@ -195,7 +195,7 @@ struct MenuBarView: View {
                 .frame(width: 7, height: 7)
                 .shadow(color: Color.green.opacity(0.4), radius: 3)
 
-            Text(L10n.tr(model.statusMessage))
+            Text(model.statusMessage)
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
@@ -226,7 +226,7 @@ struct MenuBarView: View {
             HStack(spacing: 8) {
                 MetricCounterCard(
                     title: L10n.tr("今日已压缩"),
-                    value: "\(model.todayCompressionCount) \(L10n.tr("items_unit"))",
+                    value: model.todayCompressionCount == 1 ? L10n.tr("1 项") : L10n.tr("%d 项", model.todayCompressionCount),
                     subtitle: model.purchaseManager.isPro ? L10n.tr("无限处理") : L10n.tr("剩余充足"),
                     icon: "arrow.down.circle"
                 )
@@ -465,16 +465,16 @@ struct MenuBarView: View {
                         Text(job.url.lastPathComponent)
                             .lineLimit(1)
                         Spacer(minLength: 4)
-                        Text(job.state.title)
+                        Text(L10n.tr(job.state.title))
                             .foregroundStyle(.tertiary)
-                            .help(job.detail ?? "")
+                            .help(job.localizedDetail?() ?? L10n.tr(job.detail ?? ""))
                         Menu {
-                            Button("使用当前设置") {
+                            Button(L10n.tr("使用当前设置")) {
                                 model.setQueueJobProfile(job.id, identifier: CompressionProfileReference.currentIdentifier)
                             }
                             Divider()
                             ForEach(CompressionScenario.allCases) { scenario in
-                                Button(scenario.title) {
+                                Button(L10n.tr(scenario.title)) {
                                     model.setQueueJobProfile(
                                         job.id,
                                         identifier: CompressionProfileReference.identifier(for: scenario)
@@ -493,13 +493,13 @@ struct MenuBarView: View {
                                 }
                             }
                         } label: {
-                            Label(job.profileOverride?.name ?? "当前设置", systemImage: "slider.horizontal.3")
+                            Label(job.profileOverride?.name ?? L10n.tr("当前设置"), systemImage: "slider.horizontal.3")
                                 .font(.system(size: 9, weight: .medium))
                                 .lineLimit(1)
                         }
                         .menuStyle(.borderlessButton)
                         .disabled(job.state != .queued)
-                        .help(job.state == .queued ? "为此文件选择单独的压缩配置" : "此文件使用：\(job.profileOverride?.name ?? "当前设置")")
+                        .help(job.state == .queued ? L10n.tr("为此文件选择单独的压缩配置") : L10n.tr("此文件使用：%@", job.profileOverride?.name ?? L10n.tr("当前设置")))
                         if job.state == .queued {
                             Button {
                                 model.removeQueuedJob(job.id)
@@ -569,7 +569,7 @@ struct MenuBarView: View {
 
             // Name
             VStack(alignment: .leading, spacing: 1) {
-                Text(item.name)
+                Text(item.kind == .clipboardImage && item.name == "剪贴板图片" ? L10n.tr("剪贴板图片") : item.name)
                     .font(.system(size: 11, weight: .medium))
                     .lineLimit(1)
                 Text("\(model.formattedSize(item.originalBytes)) → \(model.formattedSize(item.resultBytes))")
@@ -707,11 +707,11 @@ private enum VideoQuickEditAction: String, CaseIterable, Identifiable {
     case audio
 
     var id: String { rawValue }
-    var title: String {
+    @MainActor var title: String {
         switch self {
-        case .compressClip: return "压缩所选片段"
-        case .gif: return "导出 GIF"
-        case .audio: return "提取 M4A 音频"
+        case .compressClip: return L10n.tr("压缩所选片段")
+        case .gif: return L10n.tr("导出 GIF")
+        case .audio: return L10n.tr("提取 M4A 音频")
         }
     }
 }
@@ -740,14 +740,14 @@ private struct VideoQuickEditView: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("视频轻编辑")
+                    Text(L10n.tr("视频轻编辑"))
                         .font(.system(size: 17, weight: .semibold))
-                    Text("选择片段后压缩、转 GIF 或提取音频。原视频会完整保留。")
+                    Text(L10n.tr("选择片段后压缩、转 GIF 或提取音频。原视频会完整保留。"))
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("完成") { dismiss() }
+                Button(L10n.tr("完成")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
             }
 
@@ -760,9 +760,9 @@ private struct VideoQuickEditView: View {
                     Image(systemName: "film")
                         .font(.system(size: 30))
                         .foregroundStyle(.secondary)
-                    Text("选择一个视频")
+                    Text(L10n.tr("选择一个视频"))
                         .font(.system(size: 13, weight: .semibold))
-                    Text("支持常见的 MOV、MP4 视频文件")
+                    Text(L10n.tr("支持常见的 MOV、MP4 视频文件"))
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                 }
@@ -775,7 +775,7 @@ private struct VideoQuickEditView: View {
                 Button {
                     chooseVideo()
                 } label: {
-                    Label(sourceURL == nil ? "选择视频" : "更换视频", systemImage: "folder")
+                    Label(sourceURL == nil ? L10n.tr("选择视频") : L10n.tr("更换视频"), systemImage: "folder")
                 }
                 .buttonStyle(.bordered)
 
@@ -792,15 +792,15 @@ private struct VideoQuickEditView: View {
             if durationSeconds >= VideoTrimRange.minimumDuration {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text("片段范围")
+                        Text(L10n.tr("片段范围"))
                             .font(.system(size: 12, weight: .semibold))
                         Spacer()
-                        Text("\(timeLabel(startSeconds)) – \(timeLabel(endSeconds)) · 共 \(timeLabel(endSeconds - startSeconds))")
+                        Text(L10n.tr("%@ – %@ · 共 %@", timeLabel(startSeconds), timeLabel(endSeconds), timeLabel(endSeconds - startSeconds)))
                             .font(.system(size: 10, design: .monospaced))
                             .foregroundStyle(.secondary)
                     }
                     HStack(spacing: 8) {
-                        Text("开始").font(.system(size: 10)).foregroundStyle(.secondary)
+                        Text(L10n.tr("开始")).font(.system(size: 10)).foregroundStyle(.secondary)
                         Slider(
                             value: Binding(
                                 get: { startSeconds },
@@ -811,7 +811,7 @@ private struct VideoQuickEditView: View {
                         Text(timeLabel(startSeconds)).font(.system(size: 10, design: .monospaced)).frame(width: 46, alignment: .trailing)
                     }
                     HStack(spacing: 8) {
-                        Text("结束").font(.system(size: 10)).foregroundStyle(.secondary)
+                        Text(L10n.tr("结束")).font(.system(size: 10)).foregroundStyle(.secondary)
                         Slider(
                             value: Binding(
                                 get: { endSeconds },
@@ -827,7 +827,7 @@ private struct VideoQuickEditView: View {
             }
 
             HStack(spacing: 12) {
-                Picker("处理方式", selection: $action) {
+                Picker(L10n.tr("处理方式"), selection: $action) {
                     ForEach(VideoQuickEditAction.allCases) { option in
                         Text(option.title).tag(option)
                     }
@@ -836,13 +836,13 @@ private struct VideoQuickEditView: View {
                 .frame(width: 190)
 
                 if action == .gif {
-                    Picker("帧率", selection: $gifFramesPerSecond) {
+                    Picker(L10n.tr("帧率"), selection: $gifFramesPerSecond) {
                         ForEach([12, 15, 24, 30], id: \.self) { Text("\($0) fps").tag($0) }
                     }
                     .labelsHidden()
                     .frame(width: 100)
 
-                    Picker("长边", selection: $gifMaximumDimension) {
+                    Picker(L10n.tr("长边"), selection: $gifMaximumDimension) {
                         ForEach([480, 720, 960, 1280], id: \.self) { Text("\($0) px").tag($0) }
                     }
                     .labelsHidden()
@@ -857,7 +857,7 @@ private struct VideoQuickEditView: View {
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                Button("更改") { chooseOutputDirectory() }
+                Button(L10n.tr("更改")) { chooseOutputDirectory() }
                     .buttonStyle(.link)
                     .font(.system(size: 10))
             }
@@ -871,12 +871,12 @@ private struct VideoQuickEditView: View {
                             .frame(width: 38, alignment: .trailing)
                     } else {
                         ProgressView()
-                        Text("正在导出…")
+                        Text(L10n.tr("正在导出…"))
                             .font(.system(size: 10))
                             .foregroundStyle(.secondary)
                         Spacer()
                     }
-                    Button("取消") { cancellation.cancel() }
+                    Button(L10n.tr("取消")) { cancellation.cancel() }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                 }
@@ -891,13 +891,13 @@ private struct VideoQuickEditView: View {
 
             if let resultURL {
                 HStack(spacing: 8) {
-                    Label("已导出：\(resultURL.lastPathComponent)", systemImage: "checkmark.circle.fill")
+                    Label(L10n.tr("已导出：%@", resultURL.lastPathComponent), systemImage: "checkmark.circle.fill")
                         .font(.system(size: 11))
                         .foregroundStyle(.green)
                         .lineLimit(1)
                     Spacer()
-                    Button("打开") { NSWorkspace.shared.open(resultURL) }
-                    Button("显示") { NSWorkspace.shared.activateFileViewerSelecting([resultURL]) }
+                    Button(L10n.tr("打开")) { NSWorkspace.shared.open(resultURL) }
+                    Button(L10n.tr("显示")) { NSWorkspace.shared.activateFileViewerSelecting([resultURL]) }
                 }
             }
 
@@ -910,7 +910,7 @@ private struct VideoQuickEditView: View {
                 Button {
                     Task { await processSelection() }
                 } label: {
-                    Label(isProcessing ? "处理中" : action.title, systemImage: action == .audio ? "waveform" : (action == .gif ? "gift" : "scissors"))
+                    Label(isProcessing ? L10n.tr("处理中") : action.title, systemImage: action == .audio ? "waveform" : (action == .gif ? "gift" : "scissors"))
                         .frame(minWidth: 130)
                 }
                 .buttonStyle(.borderedProminent)
@@ -932,21 +932,21 @@ private struct VideoQuickEditView: View {
         selectedOutputDirectory?.lastPathComponent
             ?? model.outputFolderURL?.lastPathComponent
             ?? sourceURL?.deletingLastPathComponent().lastPathComponent
-            ?? "原文件所在文件夹"
+            ?? L10n.tr("原文件所在文件夹")
     }
 
     private var actionDetail: String {
         switch action {
-        case .compressClip: return "按应用的视频压缩设置导出片段；长度约束仍会生效。"
-        case .gif: return "GIF 片段最长 15 秒，帧率和长边可调整。"
-        case .audio: return "仅提取所选范围内的音轨，保存为通用 M4A。"
+        case .compressClip: return L10n.tr("按应用的视频压缩设置导出片段；长度约束仍会生效。")
+        case .gif: return L10n.tr("GIF 片段最长 15 秒，帧率和长边可调整。")
+        case .audio: return L10n.tr("仅提取所选范围内的音轨，保存为通用 M4A。")
         }
     }
 
     private func chooseVideo() {
         let panel = NSOpenPanel()
-        panel.title = "选择要编辑的视频"
-        panel.prompt = "选择视频"
+        panel.title = L10n.tr("选择要编辑的视频")
+        panel.prompt = L10n.tr("选择视频")
         panel.allowedContentTypes = [.movie]
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
@@ -980,8 +980,8 @@ private struct VideoQuickEditView: View {
 
     private func chooseOutputDirectory() {
         let panel = NSOpenPanel()
-        panel.title = "选择轻编辑结果的保存文件夹"
-        panel.prompt = "保存到此文件夹"
+        panel.title = L10n.tr("选择轻编辑结果的保存文件夹")
+        panel.prompt = L10n.tr("保存到此文件夹")
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
@@ -1076,11 +1076,12 @@ private struct VideoQuickEditView: View {
     }
 
     private func timeLabel(_ seconds: Double) -> String {
-        String(format: "%0.2f 秒", seconds)
+        L10n.tr("%0.2f 秒", seconds)
     }
 }
 
 private struct ClipboardCollectionItemCard: View {
+    @ObservedObject private var l10n = LocalizationManager.shared
     let item: ClipboardCollectionItem
     let onCopy: () -> Void
     let onRemove: () -> Void
@@ -1101,10 +1102,10 @@ private struct ClipboardCollectionItemCard: View {
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-                .help("从收集栏移除")
+                .help(L10n.tr("从收集栏移除"))
             }
 
-            Text("\(item.detail) · \(item.createdAt.formatted(date: .omitted, time: .shortened))")
+            Text("\(item.detail) · \(item.createdAt.formatted(.dateTime.hour().minute().locale(Locale(identifier: l10n.currentLanguage.rawValue))))")
                 .font(.system(size: 8))
                 .foregroundStyle(.tertiary)
                 .lineLimit(1)
@@ -1112,7 +1113,7 @@ private struct ClipboardCollectionItemCard: View {
             Spacer(minLength: 0)
 
             Button(action: onCopy) {
-                Label("放回剪贴板", systemImage: "doc.on.clipboard")
+                Label(L10n.tr("放回剪贴板"), systemImage: "doc.on.clipboard")
                     .font(.system(size: 9, weight: .medium))
                     .frame(maxWidth: .infinity)
             }

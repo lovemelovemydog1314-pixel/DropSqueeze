@@ -52,11 +52,11 @@ struct PaywallView: View {
 
             // Headline
             VStack(spacing: 4) {
-                Text(purchaseManager.isPro ? L10n.tr("DropSqueeze Pro 已解锁") : (request?.reason.title ?? L10n.tr("解锁 DropSqueeze Pro")))
+                Text(purchaseManager.isPro ? L10n.tr("DropSqueeze Pro 已解锁") : (request?.reason.localizedTitle ?? L10n.tr("解锁 DropSqueeze Pro")))
                     .font(.system(size: 18, weight: .heavy, design: .rounded))
                     .multilineTextAlignment(.center)
 
-                Text(purchaseManager.isPro ? L10n.tr("感谢支持！所有 Pro 规则、无限自动压缩与多文件夹监控已全部启用。") : (request?.reason.detail ?? L10n.tr("无限静默压缩、平台硬指标预设、Vision OCR 提取与多文件夹实时监控。")))
+                Text(purchaseManager.isPro ? L10n.tr("感谢支持！所有 Pro 规则、无限自动压缩与多文件夹监控已全部启用。") : (request.map { L10n.tr($0.reason.detail) } ?? L10n.tr("无限静默压缩、平台硬指标预设、Vision OCR 提取与多文件夹实时监控。")))
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -208,13 +208,13 @@ struct PaywallView: View {
                         HStack(spacing: 10) {
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 6) {
-                                    Text(product.displayName)
+                                    Text(ProProductID.localizedName(product.id) ?? product.displayName)
                                         .font(.system(size: 12, weight: .bold))
                                     if product.type == .nonConsumable {
                                         StatusBadge(title: L10n.tr("终身买断"), color: .accentColor, isSubtle: true)
                                     }
                                 }
-                                Text(product.description)
+                                Text(ProProductID.localizedDescription(product.id) ?? product.description)
                                     .font(.system(size: 10))
                                     .foregroundStyle(.secondary)
                                     .lineLimit(2)
@@ -256,16 +256,18 @@ struct PaywallView: View {
         guard let period = product.subscription?.subscriptionPeriod else {
             return L10n.tr("自动续费周期以 App Store 商品页面为准")
         }
-        let unit: String
         switch period.unit {
-        case .day: unit = L10n.tr("天")
-        case .week: unit = L10n.tr("周")
-        case .month: unit = L10n.tr("个月")
-        case .year: unit = L10n.tr("年")
-        @unknown default: return L10n.tr("自动续费周期以 App Store 商品页面为准")
+        case .day:
+            return period.value == 1 ? L10n.tr("每天自动续费") : L10n.tr("每 %d 天自动续费", period.value)
+        case .week:
+            return period.value == 1 ? L10n.tr("每周自动续费") : L10n.tr("每 %d 周自动续费", period.value)
+        case .month:
+            return period.value == 1 ? L10n.tr("每月自动续费") : L10n.tr("每 %d 个月自动续费", period.value)
+        case .year:
+            return period.value == 1 ? L10n.tr("每年自动续费") : L10n.tr("每 %d 年自动续费", period.value)
+        @unknown default:
+            return L10n.tr("自动续费周期以 App Store 商品页面为准")
         }
-        if period.value == 1 { return L10n.tr("每%@自动续费", unit) }
-        return L10n.tr("每 %d %@ 自动续费", period.value, unit)
     }
 }
 
