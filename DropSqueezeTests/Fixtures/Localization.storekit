@@ -1,0 +1,90 @@
+{
+  "identifier": "6D64E1D9",
+  "nonRenewingSubscriptions": [],
+  "products": [
+    {
+      "displayPrice": "1.99",
+      "familyShareable": false,
+      "internalID": "51CA10D2",
+      "localizations": [
+        {
+          "locale": "zh_CN",
+          "displayName": "Pro 终身买断",
+          "description": "一次购买，永久享有全部 Pro 功能。"
+        },
+        {
+          "locale": "zh_TW",
+          "displayName": "Pro 終身買斷",
+          "description": "一次購買，永久享有全部 Pro 功能。"
+        },
+        {
+          "locale": "en_US",
+          "displayName": "Pro lifetime purchase",
+          "description": "Buy once and enjoy all Pro features for life."
+        },
+        {
+          "locale": "ja_JP",
+          "displayName": "Pro 買い切り",
+          "description": "一度の購入ですべての Pro 機能を無期限に利用できます。"
+        }
+      ],
+      "productID": "com.dropsqueeze.pro.lifetime",
+      "referenceName": "Pro Lifetime (test only)",
+      "type": "NonConsumable"
+    }
+  ],
+  "settings": {
+    "_failTransactionsEnabled": false,
+    "_locale": "en_US",
+    "_storefront": "USA"
+  },
+  "subscriptionGroups": [
+    {
+      "id": "D94B3BE0",
+      "localizations": [],
+      "name": "Pro (test only)",
+      "subscriptions": [
+        {
+          "adHocOffers": [],
+          "codeOffers": [],
+          "displayPrice": "1.99",
+          "familyShareable": false,
+          "groupNumber": 1,
+          "internalID": "51CA10D1",
+          "introductoryOffer": null,
+          "localizations": [
+            {
+              "locale": "zh_CN",
+              "displayName": "Pro 年度订阅",
+              "description": "订阅期间享有全部 Pro 功能。"
+            },
+            {
+              "locale": "zh_TW",
+              "displayName": "Pro 年度訂閱",
+              "description": "訂閱期間享有全部 Pro 功能。"
+            },
+            {
+              "locale": "en_US",
+              "displayName": "Pro annual subscription",
+              "description": "Enjoy all Pro features while subscribed."
+            },
+            {
+              "locale": "ja_JP",
+              "displayName": "Pro 年間サブスクリプション",
+              "description": "サブスクリプション期間中はすべての Pro 機能を利用できます。"
+            }
+          ],
+          "productID": "com.dropsqueeze.pro.annual",
+          "recurringSubscriptionPeriod": "P1Y",
+          "referenceName": "Pro Annual (test only)",
+          "subscriptionGroupID": "D94B3BE0",
+          "type": "RecurringSubscription"
+        }
+      ]
+    }
+  ],
+  "version": {
+    "major": 4,
+    "minor": 0
+  }
+}
