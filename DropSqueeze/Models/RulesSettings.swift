@@ -108,36 +108,39 @@ struct WatchOutputNamePattern: Equatable {
 
     private func matchesExactly(_ characters: [Character]) -> Bool {
         guard !characters.isEmpty else { return false }
-        return match(tokens[...], characters, 0)
-    }
-
-    private func match(_ tokens: ArraySlice<Token>, _ characters: [Character], _ index: Int) -> Bool {
-        guard let token = tokens.first else { return index == characters.count }
-        let rest = tokens.dropFirst()
-        switch token {
-        case .literal(let value):
-            let literal = Array(value)
-            guard index + literal.count <= characters.count else { return false }
-            for (offset, character) in literal.enumerated() where characters[index + offset] != character {
-                return false
+        // Each entry indicates whether the remaining tokens match from that offset.
+        // Reuse suffix results so repeated {name} tokens never trigger backtracking.
+        let length = characters.count
+        var suffix = Array(repeating: false, count: length + 1)
+        suffix[length] = true
+        for token in tokens.reversed() {
+            var matches = Array(repeating: false, count: length + 1)
+            switch token {
+            case .literal(let value):
+                let literal = Array(value)
+                if literal.count <= length {
+                    for index in 0...(length - literal.count) where suffix[index + literal.count] {
+                        matches[index] = characters[index...].starts(with: literal)
+                    }
+                }
+            case .timestamp:
+                // {date} renders as yyyyMMdd-HHmmss.
+                if length >= 15 {
+                    for index in 0...(length - 15) where suffix[index + 15] && characters[index + 8] == "-" {
+                        matches[index] = characters[index..<(index + 8)].allSatisfy(\.isNumber)
+                            && characters[(index + 9)..<(index + 15)].allSatisfy(\.isNumber)
+                    }
+                }
+            case .sourceName:
+                var canMatchAfterName = false
+                for index in (0..<length).reversed() {
+                    canMatchAfterName = canMatchAfterName || suffix[index + 1]
+                    matches[index] = canMatchAfterName
+                }
             }
-            return match(rest, characters, index + literal.count)
-        case .timestamp:
-            // `{date}` renders as `yyyyMMdd-HHmmss`.
-            guard index + 15 <= characters.count else { return false }
-            for offset in 0..<8 where !characters[index + offset].isNumber { return false }
-            guard characters[index + 8] == "-" else { return false }
-            for offset in 9..<15 where !characters[index + offset].isNumber { return false }
-            return match(rest, characters, index + 15)
-        case .sourceName:
-            guard index < characters.count else { return false }
-            var split = characters.count
-            while split > index {
-                if match(rest, characters, split) { return true }
-                split -= 1
-            }
-            return false
+            suffix = matches
         }
+        return suffix[0]
     }
 }
 
@@ -200,10 +203,6 @@ struct FolderWatchRule: Codable, Equatable {
     func accepts(_ url: URL, size: Int64) -> Bool {
         let ext = url.pathExtension.lowercased()
         let isSVG = ext == "svg"
-        let isKnownImageExtension = ImageCompressor.typeIdentifier(forFileExtension: ext) != nil
-        let isImage = isKnownImageExtension || isSVG
-            || (!isKnownImageExtension && !["mov", "mp4", "m4v", "pdf"].contains(ext)
-                && ImageCompressor.detectedTypeIdentifier(at: url) != nil)
         let isVideo = ["mov", "mp4", "m4v"].contains(ext)
         let isPDF = ext == "pdf"
         let stem = url.deletingPathExtension().lastPathComponent
@@ -215,6 +214,10 @@ struct FolderWatchRule: Codable, Equatable {
            !lowerStem.localizedCaseInsensitiveContains(filenameContains.trimmingCharacters(in: .whitespacesAndNewlines)) { return false }
         if let maximumFileSizeMB, maximumFileSizeMB > 0,
            Double(size) > Double(maximumFileSizeMB) * 1_000_000 { return false }
+        func isImage() -> Bool {
+            isSVG || ImageCompressor.typeIdentifier(forFileExtension: ext) != nil
+                || (!isVideo && !isPDF && ImageCompressor.detectedTypeIdentifier(at: url) != nil)
+        }
         switch scope {
         case .screenshotsAndRecordings:
             let screenshot = ["screen shot", "screenshot", "截屏", "屏幕快照", "屏幕截图", "屏幕截屏",
@@ -223,10 +226,10 @@ struct FolderWatchRule: Codable, Equatable {
             let recording = ["screen recording", "屏幕录制", "录屏", "螢幕錄製", "螢幕錄影", "螢幕錄屏",
                              "画面収録", "スクリーン収録"]
                 .contains(where: lowerStem.contains)
-            return (screenshot && isImage) || (recording && ext == "mov")
-        case .images: return isImage
+            return (screenshot && isImage()) || (recording && ext == "mov")
+        case .images: return isImage()
         case .videos: return isVideo
-        case .allSupported: return isImage || isVideo || isPDF
+        case .allSupported: return isVideo || isPDF || isImage()
         }
     }
 }

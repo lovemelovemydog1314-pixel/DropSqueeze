@@ -1164,6 +1164,19 @@ final class VideoTargetSizeTests: XCTestCase {
         }
     }
 
+    func testSVGMinifierPreservesSeparatePathCoordinates() throws {
+        let data = Data("""
+        <svg xmlns="http://www.w3.org/2000/svg">
+          <!-- This comment provides room for lossless compression. -->
+          <path d="M1.00.5L1e3.00 7.000"/>
+        </svg>
+        """.utf8)
+        let result = try XCTUnwrap(SVGCompressor.compress(data: data))
+        let output = try XMLDocument(data: result.data, options: [.nodeLoadExternalEntitiesNever])
+        let path = try XCTUnwrap(output.rootElement()?.children?.first as? XMLElement)
+        XCTAssertEqual(path.attribute(forName: "d")?.stringValue, "M1.00.5L1e3.00 7")
+    }
+
     func testWatchOutputNamePatternMatchesCustomTemplates() {
         XCTAssertTrue(WatchOutputNamePattern(template: "{name}-mini").matches("Screen Shot 2026-mini"))
         XCTAssertTrue(WatchOutputNamePattern(template: "{name}-mini").matches("Screen Shot 2026-mini-3"))
@@ -1175,6 +1188,9 @@ final class VideoTargetSizeTests: XCTestCase {
         XCTAssertFalse(WatchOutputNamePattern(template: "{name}-{date}").matches("photo-2026-11-07-205023"))
         // A template that only repeats the source name cannot be told apart from real sources.
         XCTAssertFalse(WatchOutputNamePattern(template: "{name}").matches("Screen Shot 2026"))
+        let repeated = WatchOutputNamePattern(template: "{name}_{name}-{date}")
+        XCTAssertTrue(repeated.matches("photo_photo-20261107-205023-2"))
+        XCTAssertFalse(repeated.matches("photo_-20261107-205023"))
     }
 
     func testFolderWatchRuleIgnoresItsOwnOutput() {

@@ -101,7 +101,9 @@ enum SVGDocumentOptimizer {
         "refX", "refY", "baseFrequency", "stdDeviation", "k1", "k2", "k3", "k4", "fr"
     ]
 
-    private static let decimalPattern = try? NSRegularExpression(pattern: #"[-+]?[0-9]+\.[0-9]+"#)
+    private static let numberPattern = try? NSRegularExpression(
+        pattern: #"[-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?"#
+    )
 
     static func optimizedText(from data: Data) throws -> String {
         let document = try SVGTreeBuilder.build(from: data)
@@ -168,7 +170,7 @@ enum SVGDocumentOptimizer {
     // MARK: - Number normalisation
 
     private static func trimmingRedundantZeros(in value: String) -> String {
-        guard value.contains("."), let pattern = decimalPattern else { return value }
+        guard value.contains("."), let pattern = numberPattern else { return value }
         let matches = pattern.matches(in: value, range: NSRange(value.startIndex..., in: value))
         guard !matches.isEmpty else { return value }
 
@@ -176,6 +178,9 @@ enum SVGDocumentOptimizer {
         var cursor = value.startIndex
         for match in matches {
             guard let range = Range(match.range, in: value) else { continue }
+            // A leading dot can start the next SVG path number without a separator.
+            // Keep the preceding decimal point so serialization cannot join the numbers.
+            if range.upperBound < value.endIndex, value[range.upperBound] == "." { continue }
             result += value[cursor..<range.lowerBound]
             result += trimmedDecimal(String(value[range]))
             cursor = range.upperBound
@@ -185,7 +190,7 @@ enum SVGDocumentOptimizer {
     }
 
     private static func trimmedDecimal(_ token: String) -> String {
-        guard token.contains(".") else { return token }
+        guard token.contains("."), !token.contains("e"), !token.contains("E") else { return token }
         var trimmed = token
         while trimmed.hasSuffix("0") { trimmed.removeLast() }
         if trimmed.hasSuffix(".") { trimmed.removeLast() }
@@ -307,6 +312,8 @@ enum SVGTreeBuilder {
 }
 
 private final class SVGTreeBuilderDelegate: NSObject, XMLParserDelegate {
+    // The optimizer, serializer and tree verifier recurse into every child.
+    private static let maximumDepth = 128
     private(set) var root: SVGNode?
     private(set) var prolog: [SVGProcessingInstruction] = []
     private(set) var failure: Error?
@@ -320,6 +327,11 @@ private final class SVGTreeBuilderDelegate: NSObject, XMLParserDelegate {
         qualifiedName qName: String?,
         attributes attributeDict: [String: String]
     ) {
+        guard stack.count < Self.maximumDepth else {
+            failure = SVGCompressionError.malformedSVG
+            parser.abortParsing()
+            return
+        }
         flushText()
         let attributes = attributeDict
             .map { (name: $0.key, value: $0.value) }

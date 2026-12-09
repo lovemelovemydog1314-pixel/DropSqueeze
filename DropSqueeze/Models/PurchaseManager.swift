@@ -59,8 +59,10 @@ final class PurchaseManager: ObservableObject {
     func start() {
         guard transactionUpdatesTask == nil else { return }
         transactionUpdatesTask = Task { [weak self] in
-            guard let self else { return }
-            await self.observeTransactionUpdates()
+            for await result in Transaction.updates {
+                guard !Task.isCancelled, let self else { return }
+                await self.handleTransactionUpdate(result)
+            }
         }
         Task { await loadProducts() }
     }
@@ -114,6 +116,7 @@ final class PurchaseManager: ObservableObject {
     }
 
     func restorePurchases() async {
+        guard !isPurchasing else { return }
         isPurchasing = true
         statusMessage = nil
         defer { isPurchasing = false }
@@ -139,15 +142,14 @@ final class PurchaseManager: ObservableObject {
         onEntitlementChanged?(hasProEntitlement)
     }
 
-    private func observeTransactionUpdates() async {
-        for await result in Transaction.updates {
-            do {
-                let transaction = try verified(result)
-                await refreshEntitlements()
-                await transaction.finish()
-            } catch {
-                setStatus("无法验证 App Store 交易：%@", error: error)
-            }
+    private func handleTransactionUpdate(_ result: VerificationResult<Transaction>) async {
+        do {
+            let transaction = try verified(result)
+            guard ProProductID.all.contains(transaction.productID) else { return }
+            await refreshEntitlements()
+            await transaction.finish()
+        } catch {
+            setStatus("无法验证 App Store 交易：%@", error: error)
         }
     }
 

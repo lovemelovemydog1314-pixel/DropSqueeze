@@ -277,11 +277,11 @@ final class DirectoryWatcher {
     // MARK: - Scanning
 
     private nonisolated static func currentCandidates(directoryURL: URL, rule: FolderWatchRule) -> [String: FileStamp]? {
-        let keys: Set<URLResourceKey> = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey]
         var candidates: [String: FileStamp] = [:]
         func addCandidate(_ url: URL) {
             guard let values = try? url.resourceValues(forKeys: keys),
-                  values.isRegularFile == true,
+                  values.isRegularFile == true, values.isSymbolicLink == false,
                   let size = values.fileSize,
                   rule.accepts(url, size: Int64(size)),
                   let modifiedAt = values.contentModificationDate else { return }

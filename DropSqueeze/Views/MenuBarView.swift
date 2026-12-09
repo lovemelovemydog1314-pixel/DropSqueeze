@@ -610,15 +610,9 @@ struct MenuBarView: View {
                     if item.sourcePath != nil {
                         Button(L10n.tr("对比原件与结果")) { selectedComparison = item }
                     }
-                    if item.kind == .imageFile, let path = item.outputPath {
+                    if item.kind == .imageFile {
                         Button(L10n.tr("识别并拷贝文字 (OCR)")) {
-                            Task {
-                                let text = await VisionTextExtractor.shared.extractText(from: URL(fileURLWithPath: path))
-                                if let text, !text.isEmpty {
-                                    NSPasteboard.general.clearContents()
-                                    NSPasteboard.general.setString(text, forType: .string)
-                                }
-                            }
+                            Task { await model.recognizeAndCopyText(for: item) }
                         }
                     }
                 } label: {
@@ -721,6 +715,7 @@ private struct VideoQuickEditView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var sourceURL: URL?
     @State private var sourceAccessActive = false
+    @State private var videoLoadTask: Task<Void, Never>?
     @State private var player: AVPlayer?
     @State private var durationSeconds = 0.0
     @State private var startSeconds = 0.0
@@ -778,6 +773,7 @@ private struct VideoQuickEditView: View {
                     Label(sourceURL == nil ? L10n.tr("选择视频") : L10n.tr("更换视频"), systemImage: "folder")
                 }
                 .buttonStyle(.bordered)
+                .disabled(isProcessing)
 
                 if let sourceURL {
                     Text(sourceURL.lastPathComponent)
@@ -860,6 +856,7 @@ private struct VideoQuickEditView: View {
                 Button(L10n.tr("更改")) { chooseOutputDirectory() }
                     .buttonStyle(.link)
                     .font(.system(size: 10))
+                    .disabled(isProcessing)
             }
 
             if isProcessing {
@@ -921,6 +918,7 @@ private struct VideoQuickEditView: View {
         .padding(18)
         .frame(width: 650, height: 650)
         .onDisappear {
+            videoLoadTask?.cancel()
             if isProcessing { cancellation.cancel() }
             player?.pause()
             if sourceAccessActive { sourceURL?.stopAccessingSecurityScopedResource() }
@@ -951,16 +949,24 @@ private struct VideoQuickEditView: View {
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
 
+        videoLoadTask?.cancel()
         player?.pause()
+        player = nil
+        durationSeconds = 0
+        startSeconds = 0
+        endSeconds = 0
         if sourceAccessActive { sourceURL?.stopAccessingSecurityScopedResource() }
         sourceAccessActive = url.startAccessingSecurityScopedResource()
         sourceURL = url
         resultURL = nil
         errorMessage = nil
-        Task {
+        videoLoadTask = Task {
+            let startedAccess = url.startAccessingSecurityScopedResource()
+            defer { if startedAccess { url.stopAccessingSecurityScopedResource() } }
             do {
                 let asset = AVURLAsset(url: url)
                 let duration = try await asset.load(.duration).seconds
+                guard !Task.isCancelled else { return }
                 guard duration.isFinite, duration >= VideoTrimRange.minimumDuration else {
                     throw VideoTrimRangeError.invalidRange
                 }
@@ -971,6 +977,7 @@ private struct VideoQuickEditView: View {
                 player = nextPlayer
                 nextPlayer.play()
             } catch {
+                guard !Task.isCancelled else { return }
                 player = nil
                 durationSeconds = 0
                 errorMessage = error.localizedDescription
@@ -994,7 +1001,7 @@ private struct VideoQuickEditView: View {
 
     @MainActor
     private func processSelection() async {
-        guard let sourceURL else { return }
+        guard !isProcessing, let sourceURL else { return }
         isProcessing = true
         progress = 0
         resultURL = nil
@@ -1002,20 +1009,13 @@ private struct VideoQuickEditView: View {
         cancellation = VideoTranscoderCancellation()
         defer { isProcessing = false }
 
-        var startedConfiguredOutputAccess = false
-        let outputDirectory: URL
-        if let selectedOutputDirectory {
-            outputDirectory = selectedOutputDirectory
-        } else if let configuredOutput = model.outputFolderURL {
-            startedConfiguredOutputAccess = configuredOutput.startAccessingSecurityScopedResource()
-            outputDirectory = configuredOutput
-        } else {
-            outputDirectory = sourceURL.deletingLastPathComponent()
-        }
+        let scopedOutputDirectory = selectedOutputDirectory ?? model.outputFolderURL
+        let outputDirectory = scopedOutputDirectory ?? sourceURL.deletingLastPathComponent()
+        let startedSourceAccess = sourceURL.startAccessingSecurityScopedResource()
+        let startedOutputAccess = scopedOutputDirectory?.startAccessingSecurityScopedResource() ?? false
         defer {
-            if startedConfiguredOutputAccess, let configuredOutput = model.outputFolderURL {
-                configuredOutput.stopAccessingSecurityScopedResource()
-            }
+            if startedSourceAccess { sourceURL.stopAccessingSecurityScopedResource() }
+            if startedOutputAccess { scopedOutputDirectory?.stopAccessingSecurityScopedResource() }
         }
 
         do {

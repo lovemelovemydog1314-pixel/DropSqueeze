@@ -188,15 +188,16 @@ final class ClipboardMonitor {
     }
 
     private static func readPayload(from pasteboard: NSPasteboard, changeCount: Int) -> ClipboardPayload? {
-        if let fileURLs = pasteboard.readObjects(
+        guard let items = pasteboard.pasteboardItems, !items.isEmpty else { return nil }
+        if items.allSatisfy({ $0.types.contains(.fileURL) }),
+           let fileURLs = pasteboard.readObjects(
             forClasses: [NSURL.self],
             options: [.urlReadingFileURLsOnly: true]
-        ) as? [NSURL], !fileURLs.isEmpty {
+        ) as? [NSURL], fileURLs.count == items.count {
             return .files(urls: fileURLs.map { $0 as URL }, changeCount: changeCount)
         }
 
-        guard let items = pasteboard.pasteboardItems, items.count == 1,
-              let item = items.first else { return nil }
+        guard items.count == 1, let item = items.first else { return nil }
 
         let candidates: [(NSPasteboard.PasteboardType, String)] = [
             (.png, UTType.png.identifier),

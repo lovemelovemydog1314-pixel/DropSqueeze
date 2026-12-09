@@ -203,6 +203,7 @@ private enum FileProcessingResult {
     case unchanged
     /// Unsupported, not permitted, or the user is not entitled to this feature.
     case rejected
+    case cancelled
     /// Reading, writing or the daily quota failed in a way that may resolve on its own.
     case retryable
 
@@ -234,10 +235,11 @@ enum BatchMediaFileScanner {
         var seenPaths = Set<String>()
 
         for url in urls where url.isFileURL {
-            var isDirectory: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else { continue }
-            if isDirectory.boolValue {
-                let startedAccess = url.startAccessingSecurityScopedResource()
+            let startedAccess = url.startAccessingSecurityScopedResource()
+            defer { if startedAccess { url.stopAccessingSecurityScopedResource() } }
+            guard let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+                  values.isSymbolicLink == false else { continue }
+            if values.isDirectory == true {
                 if let enumerator = FileManager.default.enumerator(
                     at: url,
                     includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey],
@@ -245,12 +247,11 @@ enum BatchMediaFileScanner {
                 ) {
                     for case let fileURL as URL in enumerator {
                         if results.count >= maximumFiles { break }
-                        guard isSupported(fileURL),
+                        guard isSupported(fileURL, within: url),
                               seenPaths.insert(fileURL.standardizedFileURL.path).inserted else { continue }
                         results.append(DroppedMediaFile(url: fileURL, securityScopeURL: url))
                     }
                 }
-                if startedAccess { url.stopAccessingSecurityScopedResource() }
             } else if isSupported(url), seenPaths.insert(url.standardizedFileURL.path).inserted {
                 results.append(DroppedMediaFile(url: url, securityScopeURL: url))
             }
@@ -259,16 +260,23 @@ enum BatchMediaFileScanner {
         return results
     }
 
-    static func isSupported(_ url: URL) -> Bool {
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), !isDirectory.boolValue else {
-            return false
-        }
+    static func isRegularInput(_ url: URL, within directory: URL? = nil) -> Bool {
+        guard url.isFileURL,
+              let values = try? URL(fileURLWithPath: url.path).resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+              values.isRegularFile == true, values.isSymbolicLink == false else { return false }
+        guard let directory else { return true }
+        let root = directory.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+        let file = url.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+        return file.count > root.count && file.starts(with: root)
+    }
+
+    static func isSupported(_ url: URL, within directory: URL? = nil) -> Bool {
+        guard isRegularInput(url, within: directory) else { return false }
         let extensionName = url.pathExtension.lowercased()
         return extensionName == "svg"
             || ImageCompressor.typeIdentifier(forFileExtension: extensionName) != nil
-            || ImageCompressor.detectedTypeIdentifier(at: url) != nil
             || ["mov", "mp4", "m4v", "pdf"].contains(extensionName)
+            || ImageCompressor.detectedTypeIdentifier(at: url) != nil
     }
 }
 
@@ -462,7 +470,10 @@ final class AppModel: ObservableObject {
     private var folderBookmarks: [FolderBookmark] = []
     private var directoryWatchers: [UUID: DirectoryWatcher] = [:]
     private var scopedFolderURLs: [UUID: URL] = [:]
-    private var pendingClipboardPayloads: [ClipboardPayload] = []
+    private var pendingClipboardPayload: ClipboardPayload?
+    private var clipboardGeneration = UUID()
+    private var manualQueueGeneration = UUID()
+    private var recognitionTask: Task<Void, Never>?
     private var manualFileQueue: [ManualQueueItem] = []
     private var manualQueueBatches: [UUID: ManualQueueBatch] = [:]
     private var completedQueueDurations: [TimeInterval] = []
@@ -564,18 +575,21 @@ final class AppModel: ObservableObject {
         Task { [weak self] in
             guard let self else { return }
             await self.purchaseManager.refreshEntitlements()
-            self.activateAutomation()
+            if self.didStart { self.activateAutomation() }
         }
     }
 
     func stop() {
+        didStart = false
+        invalidateClipboardWork()
+        clearRecognizedText()
         clipboardMonitor.stop()
         stopAllFolderWatchers()
-        didStart = false
     }
 
     func setClipboardMonitoringEnabled(_ enabled: Bool) {
         settings.setClipboardMonitoringEnabled(enabled)
+        if !enabled { invalidateClipboardWork() }
         updateClipboardMonitorState()
         statusMessage = enabled ? "已开启剪贴板自动压缩" : "已暂停剪贴板自动压缩"
     }
@@ -718,14 +732,14 @@ final class AppModel: ObservableObject {
                 includingResourceValuesForKeys: nil,
                 relativeTo: nil
             )
-            let folder = FolderBookmark(path: url.path, bookmarkData: data)
+            guard let (scopedURL, bookmarkData) = Self.resolveBookmark(data) else {
+                throw CocoaError(.fileReadNoPermission)
+            }
+            let folder = FolderBookmark(path: scopedURL.path, bookmarkData: bookmarkData)
             folderBookmarks.append(folder)
             persistFolderBookmarks()
             if settings.folderMonitoringEnabled && didStart {
-                installFolderWatcher(for: folder, url: url)
-            }
-            if settings.folderMonitoringEnabled {
-                setStatus("已添加监控：%@", .text(url.lastPathComponent))
+                installFolderWatcher(for: folder, url: scopedURL)
             } else {
                 statusMessage = "已添加文件夹；开启文件夹监控后生效"
             }
@@ -756,9 +770,12 @@ final class AppModel: ObservableObject {
                 includingResourceValuesForKeys: nil,
                 relativeTo: nil
             )
-            outputFolderURL = url
+            guard let (scopedURL, bookmarkData) = Self.resolveBookmark(data) else {
+                throw CocoaError(.fileReadNoPermission)
+            }
+            outputFolderURL = scopedURL
             requiresOutputFolderAuthorization = false
-            defaults.set(data, forKey: outputFolderBookmarkKey)
+            defaults.set(bookmarkData, forKey: outputFolderBookmarkKey)
             setStatus("压缩结果将保存到：%@", .text(url.lastPathComponent))
         } catch {
             setStatus("无法保存输出文件夹授权：%@", .error(error))
@@ -896,6 +913,7 @@ final class AppModel: ObservableObject {
 
     func stopManualQueue() {
         guard isManualQueueRunning else { return }
+        manualQueueGeneration = UUID()
         isManualQueuePaused = false
         let pendingItems = manualFileQueue
         manualFileQueue.removeAll()
@@ -933,18 +951,22 @@ final class AppModel: ObservableObject {
             }
             updateQueueEstimate()
             let startedAt = Date()
+            let generation = manualQueueGeneration
             setStatus("正在压缩：%@", .text(item.url.lastPathComponent))
-            let outcome = await processFile(
+            let result = await processFile(
                 item.url,
                 source: .manualDrop,
                 notifyOnSuccess: false,
                 securityScopeURL: item.securityScopeURL,
                 profileOverride: item.profileOverride,
+                shouldStart: { self.manualQueueGeneration == generation },
                 onProgress: { [weak self] progress in
                     Task { @MainActor [weak self] in self?.updateQueueProgress(item.id, progress: progress) }
                 }
-            ).outcome
-            let cancelled = statusText.key == "已取消：%@"
+            )
+            let outcome = result.outcome
+            let cancelled: Bool
+            if case .cancelled = result { cancelled = true } else { cancelled = false }
             let finishedStatus = statusText
             let savedSize = outcome.map { formattedSize($0.originalBytes - $0.resultBytes) }
             let detailProvider: (@MainActor () -> String)?
@@ -1069,7 +1091,10 @@ final class AppModel: ObservableObject {
             throw ShortcutCompressionError.pdfRequiresPro
         }
         let shortcutContainsImage = validURLs.contains { url in
-            SVGCompressor.isSVG(url: url)
+            let startedAccess = url.startAccessingSecurityScopedResource()
+            defer { if startedAccess { url.stopAccessingSecurityScopedResource() } }
+            guard BatchMediaFileScanner.isRegularInput(url) else { return false }
+            return SVGCompressor.isSVG(url: url)
                 || ImageCompressor.detectedTypeIdentifier(at: url) != nil
                 || ImageCompressor.typeIdentifier(forFileExtension: url.pathExtension) != nil
         }
@@ -1130,6 +1155,7 @@ final class AppModel: ObservableObject {
 
     func clearHistory() {
         history = []
+        clearRecognizedText()
         defaults.removeObject(forKey: historyKey)
         statusMessage = "本地压缩历史已清除"
     }
@@ -1139,6 +1165,36 @@ final class AppModel: ObservableObject {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
+    }
+
+    func recognizeAndCopyText(for item: HistoryItem) async {
+        guard item.kind == .imageFile, let url = item.resolvedOutputURL else { return }
+        let pasteboard = NSPasteboard.general
+        let changeCount = pasteboard.changeCount
+        let startedAccess = url.startAccessingSecurityScopedResource()
+        defer { if startedAccess { url.stopAccessingSecurityScopedResource() } }
+        guard BatchMediaFileScanner.isRegularInput(url),
+              let text = await VisionTextExtractor.shared.extractText(from: url),
+              !Task.isCancelled, pasteboard.changeCount == changeCount,
+              history.contains(where: { $0.id == item.id }) else { return }
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+    }
+
+    private func clearRecognizedText() {
+        recognitionTask?.cancel()
+        recognitionTask = nil
+        latestRecognizedText = nil
+    }
+
+    private func recognizeLatestText(_ extract: @escaping @MainActor () async -> String?) {
+        clearRecognizedText()
+        recognitionTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let text = await extract()
+            guard !Task.isCancelled else { return }
+            self?.latestRecognizedText = text
+        }
     }
 
     func openOutput(for item: HistoryItem) {
@@ -1233,7 +1289,7 @@ final class AppModel: ObservableObject {
     private func configureClipboardMonitor() {
         clipboardMonitor.onPayload = { [weak self] payload in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.didStart else { return }
                 if self.settings.clipboardCollectionEnabled { self.collectClipboardPayload(payload) }
                 if self.settings.clipboardMonitoringEnabled { self.enqueueClipboardPayload(payload) }
             }
@@ -1266,32 +1322,46 @@ final class AppModel: ObservableObject {
         undoAction = nil
         undoActionID = nil
         canUndoClipboardCompression = false
-        pendingClipboardPayloads.append(payload)
+        pendingClipboardPayload = payload
         runNextClipboardPayloadIfNeeded()
     }
 
     private func runNextClipboardPayloadIfNeeded() {
-        guard !clipboardTaskRunning, !pendingClipboardPayloads.isEmpty else { return }
+        guard !clipboardTaskRunning, let payload = pendingClipboardPayload else { return }
+        pendingClipboardPayload = nil
         clipboardTaskRunning = true
         isProcessing = true
-        let payload = pendingClipboardPayloads.removeFirst()
-        Task { await processClipboardPayload(payload) }
-    }
-
-    private func processClipboardPayload(_ payload: ClipboardPayload) async {
-        switch payload {
-        case .image(let data, let typeIdentifier, let changeCount):
-            await processClipboardImage(data: data, typeIdentifier: typeIdentifier, changeCount: changeCount)
-        case .files(let urls, let changeCount):
-            await processClipboardFiles(urls: urls, changeCount: changeCount)
+        let generation = clipboardGeneration
+        Task {
+            defer { finishClipboardTask() }
+            guard clipboardWorkIsCurrent(generation, changeCount: payload.changeCount) else { return }
+            await processClipboardPayload(payload, generation: generation)
         }
     }
 
-    private func processClipboardImage(data: Data, typeIdentifier: String, changeCount: Int) async {
+    private func invalidateClipboardWork() {
+        clipboardGeneration = UUID()
+        pendingClipboardPayload = nil
+    }
+
+    private func clipboardWorkIsCurrent(_ generation: UUID, changeCount: Int) -> Bool {
+        generation == clipboardGeneration && settings.clipboardMonitoringEnabled
+            && NSPasteboard.general.changeCount == changeCount
+    }
+
+    private func processClipboardPayload(_ payload: ClipboardPayload, generation: UUID) async {
+        switch payload {
+        case .image(let data, let typeIdentifier, let changeCount):
+            await processClipboardImage(data: data, typeIdentifier: typeIdentifier, changeCount: changeCount, generation: generation)
+        case .files(let urls, let changeCount):
+            await processClipboardFiles(urls: urls, changeCount: changeCount, generation: generation)
+        }
+    }
+
+    private func processClipboardImage(data: Data, typeIdentifier: String, changeCount: Int, generation: UUID) async {
         guard let reservation = usageTracker.reserve(.image, isPro: purchaseManager.isPro) else {
             statusMessage = "今日免费图片额度已用完"
             requestPro(for: .imageQuota)
-            finishClipboardTask()
             return
         }
         var succeeded = false
@@ -1302,16 +1372,12 @@ final class AppModel: ObservableObject {
             guard !options.outputWebP || ImageCompressor.webPEncodingAvailable else {
                 throw ImageCompressionError.webPUnavailable
             }
-            guard let result = try await Task.detached(priority: .utility, operation: {
+            let compressed = try await Task.detached(priority: .utility, operation: {
                 try ImageCompressor.compress(data: data, typeIdentifier: typeIdentifier, options: options)
-            }).value else {
+            }).value
+            guard clipboardWorkIsCurrent(generation, changeCount: changeCount) else { return }
+            guard let result = compressed else {
                 statusMessage = "剪贴板图片已是当前编码下的最小结果"
-                finishClipboardTask()
-                return
-            }
-            guard NSPasteboard.general.changeCount == changeCount else {
-                statusMessage = "剪贴板已变化，跳过旧图片"
-                finishClipboardTask()
                 return
             }
             let item = NSPasteboardItem()
@@ -1326,7 +1392,6 @@ final class AppModel: ObservableObject {
                 pasteboard.clearContents()
                 _ = pasteboard.writeObjects([original])
                 statusMessage = "无法更新剪贴板，原图片已保留"
-                finishClipboardTask()
                 return
             }
             undoAction = .image(data: data, typeIdentifier: typeIdentifier, changeCount: pasteboard.changeCount)
@@ -1349,23 +1414,24 @@ final class AppModel: ObservableObject {
                 resultBytes: Int64(result.data.count),
                 undoID: actionID
             ))
-            if let nsImage = NSImage(data: result.data) {
-                Task { @MainActor [weak self] in
-                    self?.latestRecognizedText = await VisionTextExtractor.shared.extractText(from: nsImage)
-                }
+            recognizeLatestText {
+                guard let image = NSImage(data: result.data) else { return nil }
+                return await VisionTextExtractor.shared.extractText(from: image)
             }
             showFloatingPillHandler?()
         } catch {
+            guard clipboardWorkIsCurrent(generation, changeCount: changeCount) else { return }
             setStatus("剪贴板图片未处理：%@", .error(error))
         }
-        finishClipboardTask()
     }
 
-    private func processClipboardFiles(urls: [URL], changeCount: Int) async {
+    private func processClipboardFiles(urls: [URL], changeCount: Int, generation: UUID) async {
         var compressedURLs: [URL] = []
         var outcomes: [FileCompressionOutcome] = []
         for url in urls {
-            if let outcome = await processFile(url, source: .automatic, reportStatus: false, notifyOnSuccess: false).outcome {
+            guard clipboardWorkIsCurrent(generation, changeCount: changeCount) else { return }
+            if let outcome = await processFile(url, source: .automatic, reportStatus: false, notifyOnSuccess: false,
+                                               shouldStart: { self.clipboardWorkIsCurrent(generation, changeCount: changeCount) }).outcome {
                 compressedURLs.append(outcome.outputURL)
                 outcomes.append(outcome)
             } else {
@@ -1374,13 +1440,12 @@ final class AppModel: ObservableObject {
         }
 
         let pasteboard = NSPasteboard.general
-        if !outcomes.isEmpty, pasteboard.changeCount == changeCount {
+        if !outcomes.isEmpty, clipboardWorkIsCurrent(generation, changeCount: changeCount) {
             pasteboard.clearContents()
             guard pasteboard.writeObjects(filePasteboardItems(for: compressedURLs)) else {
                 pasteboard.clearContents()
                 _ = pasteboard.writeObjects(filePasteboardItems(for: urls))
                 statusMessage = "无法更新剪贴板，原文件仍可用"
-                finishClipboardTask()
                 return
             }
             undoAction = .files(urls: urls, changeCount: pasteboard.changeCount)
@@ -1398,7 +1463,6 @@ final class AppModel: ObservableObject {
                 undoID: actionID
             ))
         }
-        finishClipboardTask()
     }
 
     private func finishClipboardTask() {
@@ -1421,9 +1485,33 @@ final class AppModel: ObservableObject {
         maximumImageSizeMBOverride: Double? = nil,
         outputDestinationOverride: CompressionOutputDestination? = nil,
         suppressPaywall: Bool = false,
+        watchRule: FolderWatchRule? = nil,
+        shouldStart: () -> Bool = { true },
         onProgress: (@Sendable (Double) -> Void)? = nil
     ) async -> FileProcessingResult {
         guard url.isFileURL else { return .rejected }
+        let processingPath = url.standardizedFileURL.path
+        guard processingFilePaths.insert(processingPath).inserted else { return .rejected }
+        await fileProcessingGate.acquire()
+        defer {
+            processingFilePaths.remove(processingPath)
+            Task { await fileProcessingGate.release() }
+        }
+        guard !Task.isCancelled, shouldStart() else { return .cancelled }
+
+        let scopedSourceURL = securityScopeURL ?? url
+        let startedAccess = scopedSourceURL.startAccessingSecurityScopedResource()
+        defer { if startedAccess { scopedSourceURL.stopAccessingSecurityScopedResource() } }
+        let sourceRoot = scopedSourceURL.standardizedFileURL == url.standardizedFileURL ? nil : securityScopeURL
+        guard BatchMediaFileScanner.isRegularInput(url, within: sourceRoot) else {
+            if reportStatus { setStatus("暂不支持 %@", .text(url.lastPathComponent)) }
+            return .rejected
+        }
+        if let watchRule {
+            guard generatedOutputPaths[processingPath] == nil,
+                  watchRule.accepts(url, size: Self.fileSize(at: url)) else { return .rejected }
+        }
+
         let ext = url.pathExtension.lowercased()
         let isSVG = SVGCompressor.isSVG(url: url)
         let detectedImageType = ImageCompressor.detectedTypeIdentifier(at: url)
@@ -1467,15 +1555,6 @@ final class AppModel: ObservableObject {
             return .rejected
         }
 
-        let processingPath = url.standardizedFileURL.path
-        guard processingFilePaths.insert(processingPath).inserted else { return .rejected }
-        await fileProcessingGate.acquire()
-        defer {
-            processingFilePaths.remove(processingPath)
-            Task { await fileProcessingGate.release() }
-        }
-        guard !Task.isCancelled else { return .rejected }
-
         let reservation: UsageReservation?
         if source == .automatic {
             let kind: AutomaticUsageKind = isImage ? .image : .video
@@ -1494,9 +1573,6 @@ final class AppModel: ObservableObject {
             if let reservation { usageTracker.complete(reservation, succeeded: succeeded) }
         }
 
-        let scopedSourceURL = securityScopeURL ?? url
-        let startedAccess = scopedSourceURL.startAccessingSecurityScopedResource()
-        defer { if startedAccess { scopedSourceURL.stopAccessingSecurityScopedResource() } }
         let selectedOutputDestination = outputDestinationOverride ?? .appDefault
         let scopedOutputFolder = selectedOutputDestination == .appDefault ? outputFolderURL : nil
         let outputDirectory = selectedOutputDestination.resolveDirectory(
@@ -1521,7 +1597,8 @@ final class AppModel: ObservableObject {
         activeProgressID = progressID
         activeFileSource = source
         currentFileName = url.lastPathComponent
-        let videoCanBeCancelled = isVideo && !(ext == "mov" && settings.gifConversionEnabled)
+        let selectedGIFConversion = ext == "mov" && (profileOverride?.gifConversionEnabled ?? settings.gifConversionEnabled)
+        let videoCanBeCancelled = isVideo && !selectedGIFConversion
         let videoCancellation = videoCanBeCancelled ? VideoTranscoderCancellation() : nil
         activeVideoCancellation = videoCancellation
         currentProgress = videoCanBeCancelled ? 0 : nil
@@ -1610,8 +1687,7 @@ final class AppModel: ObservableObject {
                 resultSize = Int64(compressed.data.count)
                 didConvertImageFormat = ImageCompressor.typeIdentifier(forFileExtension: ext) != compressed.typeIdentifier
             } else {
-                let selectedGIFConversion = profileOverride?.gifConversionEnabled ?? settings.gifConversionEnabled
-                if ext == "mov", selectedGIFConversion {
+                if selectedGIFConversion {
                     outputURL = try await GIFGenerator.generateSmallerGIF(from: url, outputDirectory: outputDirectory)
                 } else {
                     let selectedVideoProfile = profileOverride
@@ -1643,6 +1719,7 @@ final class AppModel: ObservableObject {
                 outputURL = try applyOutputNameTemplate(outputNameTemplate, to: outputURL, sourceURL: url)
             }
 
+            registerGeneratedOutput(outputURL)
             let historyKind: HistoryItem.Kind = isPDF ? .pdfFile : (isImage ? .imageFile : .videoFile)
             let sourceDetails = await MediaTechnicalDetails.read(from: url, kind: historyKind)
             let outputDetails = await MediaTechnicalDetails.read(from: outputURL, kind: historyKind)
@@ -1657,7 +1734,6 @@ final class AppModel: ObservableObject {
                 sourceDetails: sourceDetails,
                 outputDetails: outputDetails
             ))
-            registerGeneratedOutput(outputURL)
             succeeded = true
             if reportStatus {
                 if didConvertImageFormat {
@@ -1676,21 +1752,25 @@ final class AppModel: ObservableObject {
             )
             if notifyOnSuccess { notifyFileCompression([outcome]) }
             if isImage && !isSVG {
-                let targetURL = outputURL
-                Task { @MainActor [weak self] in
-                    self?.latestRecognizedText = await VisionTextExtractor.shared.extractText(from: targetURL)
+                let target = outputURL
+                let accessURL = scopedOutputFolder ?? scopedSourceURL
+                recognizeLatestText {
+                    let started = accessURL.startAccessingSecurityScopedResource()
+                    defer { if started { accessURL.stopAccessingSecurityScopedResource() } }
+                    return await VisionTextExtractor.shared.extractText(from: target)
                 }
+            } else {
+                clearRecognizedText()
             }
             showFloatingPillHandler?()
             return .compressed(outcome)
         } catch {
+            if let videoError = error as? VideoTranscodingError, case .cancelled = videoError {
+                if reportStatus { setStatus("已取消：%@", .text(url.lastPathComponent)) }
+                return .cancelled
+            }
             if reportStatus {
-                if let videoError = error as? VideoTranscodingError,
-                   case .cancelled = videoError {
-                    setStatus("已取消：%@", .text(url.lastPathComponent))
-                } else {
-                    setStatus("%@：%@", .text(url.lastPathComponent), .error(error))
-                }
+                setStatus("%@：%@", .text(url.lastPathComponent), .error(error))
             }
             return Self.isTransientFailure(error) ? .retryable : .rejected
         }
@@ -1800,23 +1880,17 @@ final class AppModel: ObservableObject {
             return []
         }
 
-        let pattern = folder.rule.outputNamePattern
         var retryURLs: Set<URL> = []
         for event in events {
             guard !Task.isCancelled, settings.folderMonitoringEnabled, directoryWatchers[folder.id] != nil else { break }
-            let path = event.url.standardizedFileURL.path
-            // Results this app produced, remembered across launches.
-            if generatedOutputPaths[path] != nil { continue }
-            // Results whose names follow this rule's template but predate the stored list.
-            if pattern.matches(event.url.deletingPathExtension().lastPathComponent) { continue }
-
             let result = await processFile(
                 event.url,
                 source: .automatic,
                 securityScopeURL: directory,
                 outputNameTemplate: folder.rule.outputNameTemplate,
                 profileOverride: profile,
-                suppressPaywall: event.retryAttempt > 0
+                suppressPaywall: event.retryAttempt > 0,
+                watchRule: folder.rule
             )
             if case .retryable = result { retryURLs.insert(event.url) }
         }

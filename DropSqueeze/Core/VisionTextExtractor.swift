@@ -22,20 +22,8 @@ final class VisionTextExtractor {
     }
 
     func extractText(from cgImage: CGImage) async -> String? {
-        await withCheckedContinuation { continuation in
-            let request = VNRecognizeTextRequest { request, error in
-                guard error == nil,
-                      let observations = request.results as? [VNRecognizedTextObservation],
-                      !observations.isEmpty else {
-                    continuation.resume(returning: nil)
-                    return
-                }
-                let recognizedStrings = observations.compactMap { observation in
-                    observation.topCandidates(1).first?.string
-                }
-                let fullText = recognizedStrings.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-                continuation.resume(returning: fullText.isEmpty ? nil : fullText)
-            }
+        await Task.detached(priority: .userInitiated) { () -> String? in
+            let request = VNRecognizeTextRequest()
             request.recognitionLevel = .accurate
             request.usesLanguageCorrection = true
             let supportedLanguages = (try? request.supportedRecognitionLanguages()) ?? []
@@ -45,13 +33,16 @@ final class VisionTextExtractor {
             }
 
             let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-            DispatchQueue.global(qos: .userInitiated).async {
-                do {
-                    try handler.perform([request])
-                } catch {
-                    continuation.resume(returning: nil)
-                }
+            do {
+                try handler.perform([request])
+            } catch {
+                return nil
             }
-        }
+            let text = (request.results ?? [])
+                .compactMap { $0.topCandidates(1).first?.string }
+                .joined(separator: "\n")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.isEmpty ? nil : text
+        }.value
     }
 }

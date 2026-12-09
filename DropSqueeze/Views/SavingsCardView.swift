@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct SavingsCardView: View {
     @Environment(\.dismiss) private var dismiss
@@ -89,7 +90,7 @@ struct SavingsCardView: View {
         guard let image = renderCardImage() else { return }
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
-        pasteboard.writeObjects([image])
+        guard pasteboard.writeObjects([image]) else { return }
         withAnimation(DesignTokens.quickSpring) {
             copySuccessNotice = true
         }
@@ -106,11 +107,18 @@ struct SavingsCardView: View {
               let bitmap = NSBitmapImageRep(data: tiffData),
               let pngData = bitmap.representation(using: .png, properties: [:]) else { return }
 
-        let picturesURL = FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        let destinationURL = picturesURL.appendingPathComponent("DropSqueeze-Savings-\(Int(Date().timeIntervalSince1970)).png")
-        try? pngData.write(to: destinationURL)
-        NSWorkspace.shared.activateFileViewerSelecting([destinationURL])
+        let panel = NSSavePanel()
+        panel.title = L10n.tr("保存高清图片")
+        panel.allowedContentTypes = [.png]
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = "DropSqueeze-Savings.png"
+        guard panel.runModal() == .OK, let destinationURL = panel.url else { return }
+        do {
+            try pngData.write(to: destinationURL, options: [.atomic])
+            NSWorkspace.shared.activateFileViewerSelecting([destinationURL])
+        } catch {
+            NSAlert(error: error).runModal()
+        }
     }
 }
 
