@@ -26,13 +26,16 @@ enum PDFCompressionError: LocalizedError {
 enum PDFCompressor {
     static func compressFile(at inputURL: URL, outputDirectory: URL? = nil) throws -> CompressedPDF? {
         let sourceData = try Data(contentsOf: inputURL, options: [.mappedIfSafe])
-        guard sourceData.range(of: Data("/ByteRange".utf8)) == nil else {
-            throw PDFCompressionError.digitallySigned
-        }
-        guard let document = PDFDocument(url: inputURL), document.pageCount > 0 else {
+        guard let document = PDFDocument(data: sourceData) else {
             throw PDFCompressionError.unreadable
         }
         guard !document.isEncrypted, !document.isLocked else { throw PDFCompressionError.encrypted }
+        guard document.pageCount > 0, let catalog = document.documentRef?.catalog else {
+            throw PDFCompressionError.unreadable
+        }
+        guard sourceData.range(of: Data("/ByteRange".utf8)) == nil, !hasSignature(in: catalog) else {
+            throw PDFCompressionError.digitallySigned
+        }
 
         let directory = outputDirectory ?? inputURL.deletingLastPathComponent()
         let temporaryURL = directory.appendingPathComponent(".dropsqueeze-\(UUID().uuidString).pdf")
@@ -53,28 +56,53 @@ enum PDFCompressor {
         }
 
         let fileManager = FileManager.default
-        guard let sourceSize = try fileManager.attributesOfItem(atPath: inputURL.path)[.size] as? NSNumber,
-              let resultSize = try fileManager.attributesOfItem(atPath: temporaryURL.path)[.size] as? NSNumber else {
+        let sourceSize = Int64(sourceData.count)
+        guard let resultSize = try fileManager.attributesOfItem(atPath: temporaryURL.path)[.size] as? NSNumber,
+              resultSize.int64Value > 0 else {
             throw PDFCompressionError.writeFailed
         }
-        guard resultSize.int64Value < sourceSize.int64Value else { return nil }
+        guard resultSize.int64Value < sourceSize else { return nil }
 
         let stem = inputURL.deletingPathExtension().lastPathComponent
-        var suffix = 1
-        while true {
-            let name = suffix == 1 ? "\(stem)-compressed.pdf" : "\(stem)-compressed-\(suffix).pdf"
-            let outputURL = directory.appendingPathComponent(name)
-            do {
-                try fileManager.moveItem(at: temporaryURL, to: outputURL)
-                return CompressedPDF(
-                    outputURL: outputURL,
-                    originalByteCount: sourceSize.int64Value,
-                    resultByteCount: resultSize.int64Value
-                )
-            } catch {
-                guard fileManager.fileExists(atPath: outputURL.path) else { throw error }
-                suffix += 1
+        let outputURL = try SidecarOutput.publish(temporaryURL, stem: stem, tag: "-compressed", extension: "pdf")
+        return CompressedPDF(
+            outputURL: outputURL,
+            originalByteCount: sourceSize,
+            resultByteCount: resultSize.int64Value
+        )
+    }
+
+    private static func hasSignature(in catalog: CGPDFDictionaryRef) -> Bool {
+        var permissions: CGPDFDictionaryRef?
+        if CGPDFDictionaryGetDictionary(catalog, "Perms", &permissions), let permissions {
+            for key in ["DocMDP", "UR", "UR3"] {
+                var value: CGPDFDictionaryRef?
+                if CGPDFDictionaryGetDictionary(permissions, key, &value) { return true }
             }
         }
+
+        var form: CGPDFDictionaryRef?
+        var fields: CGPDFArrayRef?
+        guard CGPDFDictionaryGetDictionary(catalog, "AcroForm", &form), let form,
+              CGPDFDictionaryGetArray(form, "Fields", &fields), let fields else { return false }
+        var pending = [(fields, false)]
+        var visited: Set<CGPDFDictionaryRef> = []
+        while let (children, parentIsSignature) = pending.popLast() {
+            for index in 0..<CGPDFArrayGetCount(children) {
+                var field: CGPDFDictionaryRef?
+                guard CGPDFArrayGetDictionary(children, index, &field), let field,
+                      visited.insert(field).inserted else { continue }
+                var fieldType: UnsafePointer<CChar>?
+                CGPDFDictionaryGetName(field, "FT", &fieldType)
+                let isSignature = fieldType.map { String(cString: $0) == "Sig" } ?? parentIsSignature
+                var value: CGPDFDictionaryRef?
+                if isSignature, CGPDFDictionaryGetDictionary(field, "V", &value) { return true }
+                var subfields: CGPDFArrayRef?
+                if CGPDFDictionaryGetArray(field, "Kids", &subfields), let subfields {
+                    pending.append((subfields, isSignature))
+                }
+            }
+        }
+        return false
     }
 }

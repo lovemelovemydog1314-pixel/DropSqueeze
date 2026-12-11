@@ -57,18 +57,7 @@ enum SVGCompressor {
         try compressed.data.write(to: temporaryURL, options: [.atomic])
         defer { try? FileManager.default.removeItem(at: temporaryURL) }
 
-        var suffix = 1
-        while true {
-            let outputName = suffix == 1 ? "\(stem)-compressed.\(ext)" : "\(stem)-compressed-\(suffix).\(ext)"
-            let candidate = directory.appendingPathComponent(outputName)
-            do {
-                try FileManager.default.moveItem(at: temporaryURL, to: candidate)
-                return candidate
-            } catch {
-                guard FileManager.default.fileExists(atPath: candidate.path) else { throw error }
-                suffix += 1
-            }
-        }
+        return try SidecarOutput.publish(temporaryURL, stem: stem, tag: "-compressed", extension: ext)
     }
 }
 
@@ -107,7 +96,13 @@ enum SVGDocumentOptimizer {
 
     static func optimizedText(from data: Data) throws -> String {
         let document = try SVGTreeBuilder.build(from: data)
-        optimize(document.root, preserveSpace: false)
+        // Selectors can depend on attribute values and which elements or text nodes exist.
+        let hasStylesheet = document.prolog.contains { $0.target == "xml-stylesheet" }
+            || containsElement(named: "style", in: document.root)
+        if !hasStylesheet {
+            let keepNamespaceDeclarations = containsElement(named: "foreignObject", in: document.root)
+            optimize(document.root, preserveSpace: false, keepNamespaceDeclarations: keepNamespaceDeclarations)
+        }
 
         let serialized = SVGCompactSerializer.serialize(document)
         guard let reparsed = try? SVGTreeBuilder.build(from: Data(serialized.utf8)),
@@ -119,17 +114,26 @@ enum SVGDocumentOptimizer {
 
     // MARK: - Reductions
 
-    private static func optimize(_ node: SVGNode, preserveSpace: Bool) {
+    private static func containsElement(named name: String, in node: SVGNode) -> Bool {
+        if localName(of: node.name) == name { return true }
+        return node.children.contains { child in
+            guard case .element(let element) = child else { return false }
+            return containsElement(named: name, in: element)
+        }
+    }
+
+    private static func optimize(_ node: SVGNode, preserveSpace: Bool, keepNamespaceDeclarations: Bool) {
         let nodeLocalName = localName(of: node.name)
-        // `xml:space="preserve"` is emitted by many editors on the root element; white space only
-        // matters where character data is rendered, which is exactly what the text containers track.
+        // Embedded HTML and other foreign markup have their own semantics for attributes and spacing.
+        guard nodeLocalName != "foreignObject" else { return }
         let keepSpace = preserveSpace || whitespaceSensitiveElements.contains(nodeLocalName)
+            || node.attributes.contains { $0.name == "xml:space" && $0.value == "preserve" }
 
         node.attributes = node.attributes.compactMap { attribute in
             if attribute.name == "data-name" { return nil }
             if attribute.name.hasPrefix("xmlns:") {
                 let declaredPrefix = String(attribute.name.dropFirst("xmlns:".count))
-                if editorNamespacePrefixes.contains(declaredPrefix) { return nil }
+                if !keepNamespaceDeclarations, editorNamespacePrefixes.contains(declaredPrefix) { return nil }
             }
             if let attributePrefix = prefix(of: attribute.name),
                editorNamespacePrefixes.contains(attributePrefix) { return nil }
@@ -145,7 +149,7 @@ enum SVGDocumentOptimizer {
                 let childLocalName = localName(of: element.name)
                 let isEditorElement = prefix(of: element.name).map { editorNamespacePrefixes.contains($0) } ?? false
                 if isEditorElement || childLocalName == "metadata" { continue }
-                optimize(element, preserveSpace: keepSpace)
+                optimize(element, preserveSpace: keepSpace, keepNamespaceDeclarations: keepNamespaceDeclarations)
                 children.append(.element(element))
             case .text(let text):
                 if !keepSpace, text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
@@ -203,7 +207,8 @@ enum SVGDocumentOptimizer {
     // MARK: - Verification
 
     private static func treesMatch(_ left: SVGDocument, _ right: SVGDocument) -> Bool {
-        guard processingInstructionsMatch(left.prolog, right.prolog) else { return false }
+        guard processingInstructionsMatch(left.prolog, right.prolog),
+              processingInstructionsMatch(left.epilog, right.epilog) else { return false }
         return treesMatch(left.root, right.root)
     }
 
@@ -267,6 +272,7 @@ enum SVGDocumentOptimizer {
 struct SVGDocument {
     var prolog: [SVGProcessingInstruction]
     var root: SVGNode
+    var epilog: [SVGProcessingInstruction]
 }
 
 struct SVGProcessingInstruction {
@@ -307,7 +313,7 @@ enum SVGTreeBuilder {
         guard parser.parse(), delegate.failure == nil, let root = delegate.root else {
             throw SVGCompressionError.malformedSVG
         }
-        return SVGDocument(prolog: delegate.prolog, root: root)
+        return SVGDocument(prolog: delegate.prolog, root: root, epilog: delegate.epilog)
     }
 }
 
@@ -316,6 +322,7 @@ private final class SVGTreeBuilderDelegate: NSObject, XMLParserDelegate {
     private static let maximumDepth = 128
     private(set) var root: SVGNode?
     private(set) var prolog: [SVGProcessingInstruction] = []
+    private(set) var epilog: [SVGProcessingInstruction] = []
     private(set) var failure: Error?
     private var stack: [SVGNode] = []
     private var pendingText = ""
@@ -366,10 +373,13 @@ private final class SVGTreeBuilderDelegate: NSObject, XMLParserDelegate {
         guard target.lowercased() != "xml" else { return }
         // Instructions such as `xml-stylesheet` live outside the root element and affect rendering,
         // so they are kept verbatim instead of being dropped with the rest of the prolog.
-        if stack.isEmpty {
-            prolog.append(SVGProcessingInstruction(target: target, data: data))
+        let instruction = SVGProcessingInstruction(target: target, data: data)
+        if let parent = stack.last {
+            parent.children.append(.processingInstruction(target: target, data: data))
+        } else if root == nil {
+            prolog.append(instruction)
         } else {
-            stack.last?.children.append(.processingInstruction(target: target, data: data))
+            epilog.append(instruction)
         }
     }
 
@@ -392,6 +402,7 @@ enum SVGCompactSerializer {
         var output = ""
         write(document.prolog, into: &output)
         write(document.root, into: &output)
+        write(document.epilog, into: &output)
         return output
     }
 

@@ -252,9 +252,9 @@ struct SavingsCardGraphic: View {
             }
             Text(value)
                 .font(.system(size: 14, weight: .bold, design: .rounded))
-                .monospacedDigit()
                 .foregroundStyle(.white)
                 .lineLimit(1)
+                .minimumScaleFactor(0.65)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 10)

@@ -38,7 +38,9 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
         paywallWindow = PaywallWindowController(model: model)
         model.showPaywallHandler = { [weak self] in self?.paywallWindow?.show() }
         model.start()
-        dropZonePanel?.show()
+        if model.isDropZoneVisible {
+            dropZonePanel?.show()
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {

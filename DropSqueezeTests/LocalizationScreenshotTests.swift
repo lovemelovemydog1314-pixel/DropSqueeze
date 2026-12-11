@@ -135,7 +135,7 @@ final class LocalizationScreenshotTests: XCTestCase {
         XCTAssertEqual(L10n.tr("每 %d 个月自动续费", 3), "Renews every 3 months")
     }
 
-    func testFourLanguageBundlesContainTheSameKeys() throws {
+    func testAllLanguageBundlesContainTheSameKeys() throws {
         var reference: Set<String>?
         let formatPattern = try NSRegularExpression(pattern: #"(?<!%)%(?!%)(?:[0-9]+\$)?[0-9]*(?:\.[0-9]+)?[@diuf]"#)
         func placeholders(_ value: String) -> [String] {
@@ -144,7 +144,7 @@ final class LocalizationScreenshotTests: XCTestCase {
                 Range(match.range, in: value).map { String(value[$0]) }
             }
         }
-        for language in [AppLanguage.zhHans, .zhHant, .en, .ja] {
+        for language in AppLanguage.allCases {
             let path = try XCTUnwrap(Bundle.main.path(forResource: language.rawValue, ofType: "lproj"))
             let url = URL(fileURLWithPath: path).appendingPathComponent("Localizable.strings")
             let strings = try XCTUnwrap(NSDictionary(contentsOf: url) as? [String: String])
@@ -162,7 +162,7 @@ final class LocalizationScreenshotTests: XCTestCase {
             }
         }
         for (key, translations) in LocalizedStringsTable.table {
-            for language in [AppLanguage.zhHans, .zhHant, .en, .ja] {
+            for language in AppLanguage.allCases {
                 let value = try XCTUnwrap(translations[language], "Missing \(language.rawValue) translation for \(key)")
                 XCTAssertFalse(value.isEmpty, "Empty \(language.rawValue) translation for \(key)")
                 if !placeholders(key).isEmpty {
@@ -239,8 +239,8 @@ final class LocalizationScreenshotTests: XCTestCase {
 
             // 3. Floating Pill HUD
             let pill = FloatingPillView(model: model, onClose: {})
-                .frame(width: 340, height: 56)
-            renderAndSave(view: pill, size: CGSize(width: 340, height: 56), to: langDir.appendingPathComponent("03_floating_pill.png"))
+                .frame(width: 420, height: 56)
+            renderAndSave(view: pill, size: CGSize(width: 420, height: 56), to: langDir.appendingPathComponent("03_floating_pill.png"))
 
             // 4. Output Comparison
             let comparison = OutputComparisonView(item: mockItem)
@@ -263,26 +263,31 @@ final class LocalizationScreenshotTests: XCTestCase {
                 .frame(width: 380, height: 580)
             renderAndSave(view: settings, size: CGSize(width: 380, height: 580), to: langDir.appendingPathComponent("07_settings.png"))
 
-            if [.zhHans, .zhHant, .en, .ja].contains(lang) {
-                let fullSettings = SettingsView(model: model, settings: model.settings, purchaseManager: model.purchaseManager)
-                    .frame(width: 380, height: 3000)
-                renderAndSave(view: fullSettings, size: CGSize(width: 380, height: 3000), to: langDir.appendingPathComponent("08_settings_full.png"))
-                renderAndSave(view: PrivacyPolicyView(), size: CGSize(width: 460, height: 440), to: langDir.appendingPathComponent("09_privacy.png"))
-            }
+            let fullSettings = SettingsView(model: model, settings: model.settings, purchaseManager: model.purchaseManager)
+                .frame(width: 380, height: 3000)
+            renderAndSave(view: fullSettings, size: CGSize(width: 380, height: 3000), to: langDir.appendingPathComponent("08_settings_full.png"))
+            renderAndSave(view: PrivacyPolicyView(), size: CGSize(width: 460, height: 440), to: langDir.appendingPathComponent("09_privacy.png"))
+            renderAndSave(view: VideoQuickEditView(model: model), size: CGSize(width: 720, height: 760), to: langDir.appendingPathComponent("10_video_quick_edit.png"))
+            let mockFolder = MonitoredFolder(id: UUID(), path: "/Users/lee/Pictures/Screenshots")
+            renderAndSave(
+                view: FolderRuleEditor(model: model, folder: mockFolder, initiallyExpanded: true)
+                    .padding(12)
+                    .frame(width: 380, height: 1100, alignment: .topLeading),
+                size: CGSize(width: 380, height: 1100),
+                to: langDir.appendingPathComponent("11_folder_rule_editor.png")
+            )
         }
 
-        // Assert all 10 language directories exist with 7 screenshots each
+        // Assert all 10 language directories exist with 10 screenshots each
+        let filenames = ["01_overview.png", "02_dropzone.png", "03_floating_pill.png", "04_comparison.png",
+                         "05_savings_card.png", "06_paywall.png", "07_settings.png", "08_settings_full.png",
+                         "09_privacy.png", "10_video_quick_edit.png", "11_folder_rule_editor.png"]
         for lang in languages {
             let langDir = tempDir.appendingPathComponent(lang.rawValue)
             XCTAssertTrue(fileManager.fileExists(atPath: langDir.path), "Directory must exist for \(lang.rawValue)")
-            for filename in ["01_overview.png", "02_dropzone.png", "03_floating_pill.png", "04_comparison.png", "05_savings_card.png", "06_paywall.png", "07_settings.png"] {
+            for filename in filenames {
                 let filePath = langDir.appendingPathComponent(filename).path
                 XCTAssertTrue(fileManager.fileExists(atPath: filePath), "Screenshot \(filename) must exist for \(lang.rawValue)")
-            }
-            if [.zhHans, .zhHant, .en, .ja].contains(lang) {
-                for filename in ["08_settings_full.png", "09_privacy.png"] {
-                    XCTAssertTrue(fileManager.fileExists(atPath: langDir.appendingPathComponent(filename).path), "Screenshot \(filename) must exist for \(lang.rawValue)")
-                }
             }
         }
     }

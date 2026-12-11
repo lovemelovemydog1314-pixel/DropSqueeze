@@ -29,7 +29,7 @@ struct SettingsView: View {
                             }
                         }
                         .pickerStyle(.menu)
-                        .frame(width: 150)
+                        .frame(width: 205)
                     }
                 }
 
@@ -101,7 +101,8 @@ struct SettingsView: View {
                                     : (model.outputFolderURL?.lastPathComponent ?? L10n.tr("默认保存到原文件所在同级目录"))
                             )
                             .font(.system(size: 11, weight: .medium))
-                            .lineLimit(1)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
                         }
 
                         if let outputFolderURL = model.outputFolderURL {
@@ -163,13 +164,20 @@ struct SettingsView: View {
                             }
                         }
 
-                        Picker(L10n.tr("帧率上限限制"), selection: Binding(
-                            get: { settings.videoFrameRate },
-                            set: { settings.setVideoFrameRate($0) }
-                        )) {
-                            ForEach(VideoFrameRate.allCases) { rate in
-                                Text(rate == .original ? L10n.tr("保持原帧率") : L10n.tr("最高 %d fps", rate.rawValue)).tag(rate)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(L10n.tr("帧率上限限制"))
+                                .font(.system(size: 11))
+                            Picker("", selection: Binding(
+                                get: { settings.videoFrameRate },
+                                set: { settings.setVideoFrameRate($0) }
+                            )) {
+                                ForEach(VideoFrameRate.allCases) { rate in
+                                    Text(rate == .original ? L10n.tr("保持原帧率") : L10n.tr("最高 %d fps", rate.rawValue)).tag(rate)
+                                }
                             }
+                            .labelsHidden()
+                            .pickerStyle(.menu)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
 
                         Toggle(L10n.tr("保留视频原音频轨道"), isOn: Binding(
@@ -177,40 +185,42 @@ struct SettingsView: View {
                             set: { settings.setVideoIncludesAudio($0) }
                         ))
 
-                        HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 5) {
                             Text(L10n.tr("自定义体积上限"))
                                 .font(.system(size: 11))
-                            TextField(L10n.tr("留空使用预设"), text: $videoMaximumSizeText)
-                                .textFieldStyle(.roundedBorder)
-                                .frame(width: 108)
-                                .onAppear {
-                                    videoMaximumSizeText = settings.videoMaximumSizeMB.map(String.init) ?? ""
-                                }
-                                .onChange(of: videoMaximumSizeText) { value in
-                                    let digits = String(value.filter(\.isNumber).prefix(4))
-                                    if digits != value {
-                                        videoMaximumSizeText = digits
-                                        return
+                            HStack(spacing: 8) {
+                                TextField(L10n.tr("留空使用预设"), text: $videoMaximumSizeText)
+                                    .textFieldStyle(.roundedBorder)
+                                    .frame(maxWidth: .infinity)
+                                    .onAppear {
+                                        videoMaximumSizeText = settings.videoMaximumSizeMB.map(String.init) ?? ""
                                     }
-                                    guard let requestedSize = Int(digits) else {
-                                        settings.setVideoMaximumSizeMB(nil)
-                                        return
+                                    .onChange(of: videoMaximumSizeText) { value in
+                                        let digits = String(value.filter(\.isNumber).prefix(4))
+                                        if digits != value {
+                                            videoMaximumSizeText = digits
+                                            return
+                                        }
+                                        guard let requestedSize = Int(digits) else {
+                                            settings.setVideoMaximumSizeMB(nil)
+                                            return
+                                        }
+                                        let boundedSize = min(requestedSize, 5_000)
+                                        if boundedSize != requestedSize {
+                                            videoMaximumSizeText = String(boundedSize)
+                                        }
+                                        settings.setVideoMaximumSizeMB(boundedSize)
                                     }
-                                    let boundedSize = min(requestedSize, 5_000)
-                                    if boundedSize != requestedSize {
-                                        videoMaximumSizeText = String(boundedSize)
+                                    .onChange(of: settings.videoMaximumSizeMB) { value in
+                                        let storedValue = value.map(String.init) ?? ""
+                                        if storedValue != videoMaximumSizeText {
+                                            videoMaximumSizeText = storedValue
+                                        }
                                     }
-                                    settings.setVideoMaximumSizeMB(boundedSize)
-                                }
-                                .onChange(of: settings.videoMaximumSizeMB) { value in
-                                    let storedValue = value.map(String.init) ?? ""
-                                    if storedValue != videoMaximumSizeText {
-                                        videoMaximumSizeText = storedValue
-                                    }
-                                }
-                            Text("MB")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
+                                Text("MB")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                            }
                         }
 
                         Text(L10n.tr("关闭保留音频将自动剥离音频音轨，录屏体积可减小 30%–60% 并彻底消除环境杂音。"))
@@ -315,41 +325,43 @@ struct SettingsView: View {
                                 .frame(width: 36, alignment: .trailing)
                         }
 
-                        HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 5) {
                             Text(L10n.tr("图片体积上限"))
                                 .font(.system(size: 11))
-                            TextField(L10n.tr("留空关闭"), text: $imageMaximumSizeText)
-                                .textFieldStyle(.roundedBorder)
-                                .frame(width: 108)
-                                .onAppear {
-                                    imageMaximumSizeText = settings.imageMaximumSizeMB.map { String(format: "%.1f", $0) } ?? ""
-                                }
-                                .onChange(of: imageMaximumSizeText) { value in
-                                    let filtered = String(value.filter { $0.isNumber || $0 == "." }.prefix(7))
-                                    if filtered != value {
-                                        imageMaximumSizeText = filtered
-                                        return
+                            HStack(spacing: 8) {
+                                TextField(L10n.tr("留空关闭"), text: $imageMaximumSizeText)
+                                    .textFieldStyle(.roundedBorder)
+                                    .frame(maxWidth: .infinity)
+                                    .onAppear {
+                                        imageMaximumSizeText = settings.imageMaximumSizeMB.map { String(format: "%.1f", $0) } ?? ""
                                     }
-                                    guard !filtered.isEmpty else {
-                                        settings.setImageMaximumSizeMB(nil)
-                                        return
+                                    .onChange(of: imageMaximumSizeText) { value in
+                                        let filtered = String(value.filter { $0.isNumber || $0 == "." }.prefix(7))
+                                        if filtered != value {
+                                            imageMaximumSizeText = filtered
+                                            return
+                                        }
+                                        guard !filtered.isEmpty else {
+                                            settings.setImageMaximumSizeMB(nil)
+                                            return
+                                        }
+                                        guard let requestedSize = Double(filtered), requestedSize.isFinite else { return }
+                                        let boundedSize = min(max(requestedSize, ImageOutputSizeLimit.minimumMegabytes), ImageOutputSizeLimit.maximumMegabytes)
+                                        if boundedSize != requestedSize {
+                                            imageMaximumSizeText = String(format: "%.1f", boundedSize)
+                                        }
+                                        settings.setImageMaximumSizeMB(boundedSize)
                                     }
-                                    guard let requestedSize = Double(filtered), requestedSize.isFinite else { return }
-                                    let boundedSize = min(max(requestedSize, ImageOutputSizeLimit.minimumMegabytes), ImageOutputSizeLimit.maximumMegabytes)
-                                    if boundedSize != requestedSize {
-                                        imageMaximumSizeText = String(format: "%.1f", boundedSize)
+                                    .onChange(of: settings.imageMaximumSizeMB) { value in
+                                        let storedValue = value.map { String(format: "%.1f", $0) } ?? ""
+                                        if storedValue != imageMaximumSizeText {
+                                            imageMaximumSizeText = storedValue
+                                        }
                                     }
-                                    settings.setImageMaximumSizeMB(boundedSize)
-                                }
-                                .onChange(of: settings.imageMaximumSizeMB) { value in
-                                    let storedValue = value.map { String(format: "%.1f", $0) } ?? ""
-                                    if storedValue != imageMaximumSizeText {
-                                        imageMaximumSizeText = storedValue
-                                    }
-                                }
-                            Text("MB")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
+                                Text("MB")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                            }
                         }
 
                         Toggle(L10n.tr("移除 EXIF、GPS 拍摄地点与隐私元数据"), isOn: Binding(
@@ -637,7 +649,7 @@ struct SettingsView: View {
     }
 }
 
-private struct FolderRuleEditor: View {
+struct FolderRuleEditor: View {
     @ObservedObject var model: AppModel
     let folder: MonitoredFolder
     @State private var rule: FolderWatchRule
@@ -645,16 +657,18 @@ private struct FolderRuleEditor: View {
     @State private var automationRecipeName = ""
     @State private var automationRecipeFeedback: String?
     @State private var automationRecipeFeedbackIsSuccess = false
+    @State private var isExpanded: Bool
 
-    init(model: AppModel, folder: MonitoredFolder) {
+    init(model: AppModel, folder: MonitoredFolder, initiallyExpanded: Bool = false) {
         self.model = model
         self.folder = folder
         _rule = State(initialValue: folder.rule)
         _maximumSizeText = State(initialValue: folder.rule.maximumFileSizeMB.map(String.init) ?? "")
+        _isExpanded = State(initialValue: initiallyExpanded)
     }
 
     var body: some View {
-        DisclosureGroup(L10n.tr("监控规则配置 · %@", L10n.tr(folder.rule.scope.title))) {
+        DisclosureGroup(L10n.tr("监控规则配置 · %@", L10n.tr(folder.rule.scope.title)), isExpanded: $isExpanded) {
             VStack(alignment: .leading, spacing: 8) {
                 if !model.settings.automationRecipes.isEmpty {
                     Menu {
@@ -702,10 +716,17 @@ private struct FolderRuleEditor: View {
                         }
                     }
                 }
-                Picker(L10n.tr("处理文件类型"), selection: $rule.scope) {
-                    ForEach(FolderWatchScope.allCases) { scope in
-                        Text(L10n.tr(scope.title)).tag(scope)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(L10n.tr("处理文件类型"))
+                        .font(.system(size: 11))
+                    Picker("", selection: $rule.scope) {
+                        ForEach(FolderWatchScope.allCases) { scope in
+                            Text(L10n.tr(scope.title)).tag(scope)
+                        }
                     }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 Toggle(L10n.tr("包含子文件夹 (递归监控)"), isOn: $rule.includeSubfolders)
                 TextField(L10n.tr("文件名必须包含（可留空）"), text: $rule.filenameContains)

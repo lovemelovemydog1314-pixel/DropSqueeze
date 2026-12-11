@@ -27,6 +27,14 @@ final class DirectoryWatcher {
     private struct FileStamp: Equatable {
         let size: Int64
         let modifiedAt: Date
+        let createdAt: Date?
+    }
+
+    private struct Delivery {
+        let event: DirectoryWatcherEvent
+        let stamp: FileStamp
+
+        var path: String { event.url.path }
     }
 
     private let directoryURL: URL
@@ -40,7 +48,7 @@ final class DirectoryWatcher {
     private var pendingFiles: [String: FileStamp] = [:]
     private var retryAttempts: [String: Int] = [:]
     private var retrySchedule: [String: Date] = [:]
-    private var deliveryQueue: [DirectoryWatcherEvent] = []
+    private var deliveryQueue: [Delivery] = []
     private var deliveryTask: Task<Void, Never>?
     private var generation = 0
     private var scanVersion = 0
@@ -164,36 +172,31 @@ final class DirectoryWatcher {
         knownFiles = knownFiles.filter { current[$0.key] != nil }
         retryAttempts = retryAttempts.filter { current[$0.key] != nil }
         retrySchedule = retrySchedule.filter { current[$0.key] != nil }
-        armRetryTimer()
         pendingFiles = pendingFiles.filter { path, pendingStamp in
             guard let currentStamp = current[path] else { return false }
             return currentStamp != knownFiles[path] && currentStamp == pendingStamp
         }
-        var changedURLs: [URL] = []
+        var deliveries: [Delivery] = []
         for (path, stamp) in current where knownFiles[path] != stamp {
             if pendingFiles[path] == stamp {
-                changedURLs.append(URL(fileURLWithPath: path))
+                let event = DirectoryWatcherEvent(url: URL(fileURLWithPath: path), retryAttempt: 0)
+                deliveries.append(Delivery(event: event, stamp: stamp))
                 knownFiles[path] = stamp
                 pendingFiles.removeValue(forKey: path)
+                retryAttempts[path] = 0
+                retrySchedule.removeValue(forKey: path)
             } else {
                 pendingFiles[path] = stamp
             }
         }
-        for url in changedURLs {
-            let path = url.standardizedFileURL.path
-            // A new version of the file deserves a fresh retry budget.
-            retryAttempts[path] = 0
-            retrySchedule.removeValue(forKey: path)
-        }
-        if !changedURLs.isEmpty {
-            enqueue(changedURLs.map { DirectoryWatcherEvent(url: $0, retryAttempt: 0) })
-        }
+        armRetryTimer()
+        enqueue(deliveries)
         if !pendingFiles.isEmpty { scheduleScan() }
     }
 
     // MARK: - Delivery
 
-    private func enqueue(_ events: [DirectoryWatcherEvent]) {
+    private func enqueue(_ events: [Delivery]) {
         guard !events.isEmpty else { return }
         deliveryQueue.append(contentsOf: events)
         startDeliveryIfNeeded()
@@ -209,11 +212,12 @@ final class DirectoryWatcher {
 
     private func drainDeliveries(generation: Int) async {
         while generation == self.generation, !deliveryQueue.isEmpty {
-            let batch = deliveryQueue
+            let batch = deliveryQueue.filter(isCurrentDelivery)
             deliveryQueue.removeAll(keepingCapacity: true)
-            let retryURLs = await onNewFiles(batch)
+            guard !batch.isEmpty else { continue }
+            let retryURLs = await onNewFiles(batch.map(\.event))
             guard generation == self.generation else { return }
-            scheduleRetries(for: retryURLs)
+            scheduleRetries(for: batch.filter { retryURLs.contains($0.event.url) && isCurrentDelivery($0) })
         }
         guard generation == self.generation else { return }
         deliveryTask = nil
@@ -221,11 +225,15 @@ final class DirectoryWatcher {
 
     // MARK: - Retries
 
-    private func scheduleRetries(for urls: Set<URL>) {
-        guard !urls.isEmpty else { return }
+    private func isCurrentDelivery(_ delivery: Delivery) -> Bool {
+        knownFiles[delivery.path] == delivery.stamp && pendingFiles[delivery.path] == nil
+    }
+
+    private func scheduleRetries(for deliveries: [Delivery]) {
+        guard !deliveries.isEmpty else { return }
         let now = Date()
-        for url in urls {
-            let path = url.standardizedFileURL.path
+        for delivery in deliveries {
+            let path = delivery.path
             let attempt = retryAttempts[path] ?? 0
             guard attempt < retryDelays.count else {
                 retrySchedule.removeValue(forKey: path)
@@ -258,26 +266,30 @@ final class DirectoryWatcher {
             armRetryTimer()
             return
         }
-        var events: [DirectoryWatcherEvent] = []
+        var deliveries: [Delivery] = []
         for path in duePaths {
             retrySchedule.removeValue(forKey: path)
-            guard FileManager.default.fileExists(atPath: path) else {
+            guard let stamp = knownFiles[path], pendingFiles[path] == nil,
+                  FileManager.default.fileExists(atPath: path) else {
                 retryAttempts.removeValue(forKey: path)
                 continue
             }
-            events.append(DirectoryWatcherEvent(
+            let event = DirectoryWatcherEvent(
                 url: URL(fileURLWithPath: path),
                 retryAttempt: retryAttempts[path] ?? 1
-            ))
+            )
+            deliveries.append(Delivery(event: event, stamp: stamp))
         }
-        enqueue(events)
+        enqueue(deliveries)
         armRetryTimer()
     }
 
     // MARK: - Scanning
 
     private nonisolated static func currentCandidates(directoryURL: URL, rule: FolderWatchRule) -> [String: FileStamp]? {
-        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey]
+        let keys: Set<URLResourceKey> = [
+            .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey, .creationDateKey
+        ]
         var candidates: [String: FileStamp] = [:]
         func addCandidate(_ url: URL) {
             guard let values = try? url.resourceValues(forKeys: keys),
@@ -285,7 +297,7 @@ final class DirectoryWatcher {
                   let size = values.fileSize,
                   rule.accepts(url, size: Int64(size)),
                   let modifiedAt = values.contentModificationDate else { return }
-            candidates[url.path] = FileStamp(size: Int64(size), modifiedAt: modifiedAt)
+            candidates[url.path] = FileStamp(size: Int64(size), modifiedAt: modifiedAt, createdAt: values.creationDate)
         }
 
         if rule.includeSubfolders {

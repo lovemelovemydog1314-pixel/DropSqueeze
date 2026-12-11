@@ -46,7 +46,7 @@ struct OutputComparisonView: View {
                             )
                         }
                     }
-                    Text(item.name)
+                    Text(item.kind == .clipboardImage && item.name == "剪贴板图片" ? L10n.tr("剪贴板图片") : item.name)
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)

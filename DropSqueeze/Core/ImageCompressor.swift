@@ -89,11 +89,11 @@ enum ImageCompressor {
         guard !options.outputWebP || webPEncodingAvailable else { throw ImageCompressionError.webPUnavailable }
 
         let sourceProperties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] ?? [:]
-        let sourceHasTransparency = containsTransparentPixels(source: source, properties: sourceProperties)
         let requestedTargetType = options.outputTypeIdentifier
             ?? (options.outputWebP ? UTType.webP.identifier : detectedType)
         // JPEG has no alpha channel. Preserve transparency by writing PNG instead of silently flattening it.
-        let targetType = sourceHasTransparency && requestedTargetType == UTType.jpeg.identifier
+        let targetType = requestedTargetType == UTType.jpeg.identifier
+            && containsTransparentPixels(source: source, properties: sourceProperties)
             ? UTType.png.identifier
             : requestedTargetType
         guard encodingAvailable(for: targetType) else {
@@ -102,7 +102,7 @@ enum ImageCompressor {
                 : ImageCompressionError.encodingFailed
         }
         let didRequestFormatConversion = targetType != detectedType
-        let resizedImage = thumbnail(source: source, index: 0, properties: sourceProperties, options: options)
+        let resizedImage = try thumbnail(source: source, index: 0, properties: sourceProperties, options: options)
 
         let output = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(
@@ -192,8 +192,8 @@ enum ImageCompressor {
         let minimumDimension = min(64, dimension)
         let requestedType = options.outputTypeIdentifier
             ?? (options.outputWebP ? UTType.webP.identifier : typeIdentifier)
-        let hasTransparency = containsTransparentPixels(source: source, properties: properties)
-        let resolvedType = hasTransparency && requestedType == UTType.jpeg.identifier
+        let resolvedType = requestedType == UTType.jpeg.identifier
+            && containsTransparentPixels(source: source, properties: properties)
             ? UTType.png.identifier
             : requestedType
         let supportsQualitySearch = [UTType.jpeg.identifier, UTType.heic.identifier, UTType.webP.identifier]
@@ -260,7 +260,7 @@ enum ImageCompressor {
         index: Int,
         properties: [CFString: Any],
         options: ImageCompressionOptions
-    ) -> CGImage? {
+    ) throws -> CGImage? {
         guard let pixelWidth = properties[kCGImagePropertyPixelWidth] as? NSNumber,
               let pixelHeight = properties[kCGImagePropertyPixelHeight] as? NSNumber else { return nil }
         let sourceMaxDimension = max(pixelWidth.intValue, pixelHeight.intValue)
@@ -281,7 +281,10 @@ enum ImageCompressor {
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: targetDimension
         ]
-        return CGImageSourceCreateThumbnailAtIndex(source, index, thumbnailOptions as CFDictionary)
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, index, thumbnailOptions as CFDictionary) else {
+            throw ImageCompressionError.unreadableImage
+        }
+        return image
     }
 
     private static func safeImageProperties(from source: [CFString: Any]) -> [CFString: Any] {
@@ -367,7 +370,7 @@ enum ImageCompressor {
             var outputProperties = options.stripMetadata ? safeImageProperties(from: frameProperties) : frameProperties
             outputProperties[kCGImagePropertyGIFDictionary] = sourceFrameGIFProperties
 
-            if let resizedImage = thumbnail(source: source, index: index, properties: frameProperties, options: options) {
+            if let resizedImage = try thumbnail(source: source, index: index, properties: frameProperties, options: options) {
                 outputProperties[kCGImagePropertyPixelWidth] = resizedImage.width
                 outputProperties[kCGImagePropertyPixelHeight] = resizedImage.height
                 outputProperties[kCGImagePropertyOrientation] = 1
@@ -418,18 +421,7 @@ enum ImageCompressor {
         try compressed.data.write(to: temporaryURL, options: [.atomic])
         defer { try? FileManager.default.removeItem(at: temporaryURL) }
 
-        var suffix = 1
-        while true {
-            let outputName = suffix == 1 ? "\(stem)-compressed.\(ext)" : "\(stem)-compressed-\(suffix).\(ext)"
-            let candidate = directory.appendingPathComponent(outputName)
-            do {
-                try FileManager.default.moveItem(at: temporaryURL, to: candidate)
-                return candidate
-            } catch {
-                guard FileManager.default.fileExists(atPath: candidate.path) else { throw error }
-                suffix += 1
-            }
-        }
+        return try SidecarOutput.publish(temporaryURL, stem: stem, tag: "-compressed", extension: ext)
     }
 
     static func compressFile(at inputURL: URL, options: ImageCompressionOptions = .standard) throws -> CompressedImage? {

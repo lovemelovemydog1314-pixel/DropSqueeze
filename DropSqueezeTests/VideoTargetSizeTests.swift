@@ -1090,6 +1090,13 @@ final class VideoTargetSizeTests: XCTestCase {
         let missingURL = URL(fileURLWithPath: "/tmp/dropsqueeze-cancelled-media-does-not-exist.mp4")
 
         do {
+            _ = try await VideoTranscoder.transcodeToSmallerMP4(missingURL, cancellation: cancellation)
+            XCTFail("Video export should stop before reading a cancelled source.")
+        } catch {
+            XCTAssertEqual((error as? VideoTranscodingError)?.errorDescription, BackgroundLocalization.tr("视频压缩已取消"))
+        }
+
+        do {
             _ = try await GIFGenerator.generateGIF(from: missingURL, cancellation: cancellation)
             XCTFail("GIF generation should stop before reading a cancelled source.")
         } catch {
@@ -1102,6 +1109,26 @@ final class VideoTargetSizeTests: XCTestCase {
         } catch {
             XCTAssertEqual((error as? AudioExtractionError)?.errorDescription, BackgroundLocalization.tr("音频导出已取消"))
         }
+    }
+
+    func testSidecarPublicationKeepsExistingFileAndLongNameSuffix() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DropSqueeze-sidecar-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let stem = String(repeating: "图", count: 83)
+        let first = directory.appendingPathComponent(".dropsqueeze-first.tmp")
+        let second = directory.appendingPathComponent(".dropsqueeze-second.tmp")
+        try Data([1]).write(to: first)
+        try Data([2]).write(to: second)
+        let firstOutput = try SidecarOutput.publish(first, stem: stem, tag: "-compressed", extension: "png")
+        let secondOutput = try SidecarOutput.publish(second, stem: stem, tag: "-compressed", extension: "png")
+
+        XCTAssertTrue(firstOutput.lastPathComponent.hasSuffix("-compressed.png"))
+        XCTAssertTrue(secondOutput.lastPathComponent.hasSuffix("-compressed-2.png"))
+        XCTAssertEqual(try Data(contentsOf: firstOutput), Data([1]))
+        XCTAssertEqual(try Data(contentsOf: secondOutput), Data([2]))
     }
 
     func testSVGMinifierRemovesEditorNoiseButKeepsDrawingContent() throws {
@@ -1157,6 +1184,33 @@ final class VideoTargetSizeTests: XCTestCase {
         XCTAssertTrue(minified.contains("x=\"10.5\""), minified)
     }
 
+    func testSVGMinifierKeepsEmbeddedMarkupAndTrailingInstructions() throws {
+        let data = Data("""
+        <svg xmlns="http://www.w3.org/2000/svg">
+            <!-- Padding for minification. -->
+            <foreignObject><div xmlns="http://www.w3.org/1999/xhtml" data-name="caption"> A </div></foreignObject>
+        </svg>
+        <?example after-root?>
+        """.utf8)
+        let result = try XCTUnwrap(SVGCompressor.compress(data: data))
+        let minified = String(decoding: result.data, as: UTF8.self)
+        XCTAssertTrue(minified.contains("data-name=\"caption\"> A </div>"), minified)
+        XCTAssertTrue(minified.hasSuffix("</svg><?example after-root?>"), minified)
+    }
+
+    func testSVGMinifierRetainsAttributeValuesUsedByCSSSelectors() throws {
+        let data = Data("""
+        <svg xmlns="http://www.w3.org/2000/svg">
+            <!-- Padding for minification. -->
+            <style>rect[x="10.00"][data-name="fill"] { fill: red; }</style>
+            <rect x="10.00" data-name="fill"/>
+        </svg>
+        """.utf8)
+        let result = try XCTUnwrap(SVGCompressor.compress(data: data))
+        let minified = String(decoding: result.data, as: UTF8.self)
+        XCTAssertTrue(minified.contains("<rect data-name=\"fill\" x=\"10.00\"/>"), minified)
+    }
+
     func testSVGCompressorLeavesMalformedDocumentsAlone() {
         let broken = Data(#"<svg xmlns="http://www.w3.org/2000/svg"><g></svg>"#.utf8)
         XCTAssertThrowsError(try SVGCompressor.compress(data: broken)) { error in
@@ -1180,6 +1234,7 @@ final class VideoTargetSizeTests: XCTestCase {
     func testWatchOutputNamePatternMatchesCustomTemplates() {
         XCTAssertTrue(WatchOutputNamePattern(template: "{name}-mini").matches("Screen Shot 2026-mini"))
         XCTAssertTrue(WatchOutputNamePattern(template: "{name}-mini").matches("Screen Shot 2026-mini-3"))
+        XCTAssertTrue(WatchOutputNamePattern(template: "{name}-mini").matches("Screen Shot 2026-mini-1000"))
         XCTAssertTrue(WatchOutputNamePattern(template: "{name}-{date}").matches("photo-20261107-205023"))
         XCTAssertTrue(WatchOutputNamePattern(template: "{name}-compressed").matches("Screen Shot 2026-compressed"))
 
@@ -1254,12 +1309,12 @@ final class VideoTargetSizeTests: XCTestCase {
         guard await waitUntil(timeout: 12, { recorder.deliveryCount >= 1 }) else {
             throw XCTSkip("Folder events are unavailable in this environment.")
         }
-        try FileManager.default.removeItem(at: url)
-        try await Task.sleep(nanoseconds: 3_000_000_000)
-        try data.write(to: url)
+        // Replace it before the watcher can observe a missing entry.
+        try data.write(to: url, options: .atomic)
+        try FileManager.default.setAttributes([.creationDate: Date()], ofItemAtPath: url.path)
         try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
         let delivered = await waitUntil(timeout: 12) { recorder.deliveryCount >= 2 }
-        XCTAssertTrue(delivered, "A recreated file must be treated as new even if its stamp is unchanged")
+        XCTAssertTrue(delivered, "A replacement must be treated as new even when its size and modification date match")
     }
 
     private func waitUntil(timeout: TimeInterval, _ condition: @escaping () -> Bool) async -> Bool {

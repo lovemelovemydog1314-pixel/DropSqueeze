@@ -100,9 +100,8 @@ struct WatchOutputNamePattern: Equatable {
         // Name collisions append `-2`, `-3`, ... to the generated file.
         guard let dash = stem.lastIndex(of: "-") else { return false }
         let collisionSuffix = stem[stem.index(after: dash)...]
-        guard !collisionSuffix.isEmpty,
-              collisionSuffix.count <= 3,
-              collisionSuffix.allSatisfy(\.isNumber) else { return false }
+        guard let index = Int(collisionSuffix), index >= 2,
+              String(index) == collisionSuffix else { return false }
         return matchesExactly(Array(stem[..<dash]))
     }
 

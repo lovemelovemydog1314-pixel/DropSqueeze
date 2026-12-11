@@ -9,7 +9,7 @@ final class FloatingPillPanelController {
 
     init(model: AppModel) {
         self.model = model
-        let size = NSSize(width: 340, height: 56)
+        let size = NSSize(width: 420, height: 56)
         let panel = NSPanel(
             contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -142,11 +142,13 @@ struct FloatingPillView: View {
                         .font(.system(size: 9.5))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                 } else {
                     Text(L10n.tr("已替换剪贴板 · 按 ⌘V 立即粘贴"))
                         .font(.system(size: 9.5))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                 }
             }
 

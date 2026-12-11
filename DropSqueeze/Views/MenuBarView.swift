@@ -283,6 +283,8 @@ struct MenuBarView: View {
                         .font(.system(size: 11))
                     Text(model.isDropZoneVisible ? L10n.tr("隐藏压缩舱") : L10n.tr("屏幕边缘压缩舱"))
                         .font(.system(size: 11, weight: .medium))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                     Spacer()
                     Circle()
                         .fill(model.isDropZoneVisible ? Color.accentColor : Color.secondary.opacity(0.4))
@@ -638,7 +640,7 @@ struct MenuBarView: View {
                 Circle()
                     .fill(Color.accentColor.opacity(0.8))
                     .frame(width: 4, height: 4)
-                Text("DropSqueeze v1.2")
+                Text("DropSqueeze v\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.0")")
                     .font(.system(size: 9.5, weight: .medium, design: .rounded))
                     .foregroundStyle(.tertiary)
             }
@@ -695,7 +697,7 @@ struct MenuBarView: View {
     }
 }
 
-private enum VideoQuickEditAction: String, CaseIterable, Identifiable {
+enum VideoQuickEditAction: String, CaseIterable, Identifiable {
     case compressClip
     case gif
     case audio
@@ -710,7 +712,7 @@ private enum VideoQuickEditAction: String, CaseIterable, Identifiable {
     }
 }
 
-private struct VideoQuickEditView: View {
+struct VideoQuickEditView: View {
     @ObservedObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @State private var sourceURL: URL?
@@ -829,7 +831,7 @@ private struct VideoQuickEditView: View {
                     }
                 }
                 .labelsHidden()
-                .frame(width: 190)
+                .frame(width: 300)
 
                 if action == .gif {
                     Picker(L10n.tr("帧率"), selection: $gifFramesPerSecond) {
@@ -1019,6 +1021,9 @@ private struct VideoQuickEditView: View {
         }
 
         do {
+            if selectedOutputDirectory == nil, model.requiresOutputFolderAuthorization {
+                throw AudioExtractionError.exportFailed("压缩结果文件夹无法访问，请重新选择保存位置")
+            }
             var isDirectory: ObjCBool = false
             guard FileManager.default.fileExists(atPath: outputDirectory.path, isDirectory: &isDirectory),
                   isDirectory.boolValue,
@@ -1068,6 +1073,7 @@ private struct VideoQuickEditView: View {
                     outputDirectory: outputDirectory
                 )
             }
+            model.registerGeneratedOutput(exportedURL)
             resultURL = exportedURL
             progress = 1
         } catch {

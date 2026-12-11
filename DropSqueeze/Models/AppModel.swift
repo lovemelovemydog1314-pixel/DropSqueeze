@@ -19,9 +19,8 @@ struct MediaTechnicalDetails: Codable, Equatable {
         var values = [BackgroundLocalization.tr(format)]
         if let width, let height { values.append("\(width) × \(height)") }
         if let videoCodec { values.append(BackgroundLocalization.tr(videoCodec)) }
-        if let framesPerSecond {
-            let roundedFrameRate = framesPerSecond.rounded()
-            values.append("\(Int(roundedFrameRate)) fps")
+        if let framesPerSecond, let roundedFrameRate = Int(exactly: framesPerSecond.rounded()) {
+            values.append("\(roundedFrameRate) fps")
         }
         if let audioTrackCount { values.append(BackgroundLocalization.tr(audioTrackCount == 0 ? "无音轨" : "含音轨")) }
         if let pageCount { values.append(pageCount == 1 ? BackgroundLocalization.tr("1 页") : BackgroundLocalization.tr("%d 页", pageCount)) }
@@ -65,16 +64,16 @@ struct MediaTechnicalDetails: Codable, Equatable {
             let naturalSize = try await track.load(.naturalSize)
             let transform = try await track.load(.preferredTransform)
             let orientedBounds = CGRect(origin: .zero, size: naturalSize).applying(transform)
-            let width = Int(abs(orientedBounds.width).rounded())
-            let height = Int(abs(orientedBounds.height).rounded())
+            let width = Int(exactly: abs(orientedBounds.width).rounded())
+            let height = Int(exactly: abs(orientedBounds.height).rounded())
             let frameRate = Double(try await track.load(.nominalFrameRate))
             let descriptions = try await track.load(.formatDescriptions)
             let codec = descriptions.first.map { videoCodecName(CMFormatDescriptionGetMediaSubType($0)) }
             let audioTracks = try await asset.loadTracks(withMediaType: .audio)
             return MediaTechnicalDetails(
                 format: url.pathExtension.uppercased().isEmpty ? "视频" : url.pathExtension.uppercased(),
-                width: width > 0 ? width : nil,
-                height: height > 0 ? height : nil,
+                width: width == 0 ? nil : width,
+                height: height == 0 ? nil : height,
                 framesPerSecond: frameRate.isFinite && frameRate > 0 ? frameRate : nil,
                 videoCodec: codec,
                 audioTrackCount: audioTracks.count,
@@ -430,7 +429,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var isProcessing = false
     @Published private(set) var canUndoClipboardCompression = false
     @Published private(set) var clipboardCollectionItems: [ClipboardCollectionItem] = []
-    @Published private(set) var isDropZoneVisible = true
+    @Published private(set) var isDropZoneVisible = UserDefaults.standard.bool(forKey: "DropSqueeze.DropZoneVisible")
     @Published private(set) var dropRequestCount = 0
     @Published private(set) var paywallRequest: PaywallRequest?
     @Published var latestRecognizedText: String?
@@ -575,7 +574,9 @@ final class AppModel: ObservableObject {
         Task { [weak self] in
             guard let self else { return }
             await self.purchaseManager.refreshEntitlements()
-            if self.didStart { self.activateAutomation() }
+            guard self.didStart else { return }
+            if !self.purchaseManager.isPro { self.settings.disableProFeatures() }
+            self.activateAutomation()
         }
     }
 
@@ -1268,6 +1269,7 @@ final class AppModel: ObservableObject {
 
     func setDropZoneVisible(_ isVisible: Bool) {
         isDropZoneVisible = isVisible
+        UserDefaults.standard.set(isVisible, forKey: "DropSqueeze.DropZoneVisible")
     }
 
     private func activateAutomation() {
@@ -1294,11 +1296,13 @@ final class AppModel: ObservableObject {
                 if self.settings.clipboardMonitoringEnabled { self.enqueueClipboardPayload(payload) }
             }
         }
-        clipboardMonitor.onExternalChange = { [weak self] in
+        clipboardMonitor.onChange = { [weak self] changeCount in
             Task { @MainActor in
-                self?.undoAction = nil
-                self?.undoActionID = nil
-                self?.canUndoClipboardCompression = false
+                guard let self, let undoAction = self.undoAction, undoAction.changeCount != changeCount,
+                      NSPasteboard.general.changeCount == changeCount else { return }
+                self.undoAction = nil
+                self.undoActionID = nil
+                self.canUndoClipboardCompression = false
             }
         }
     }
@@ -1369,6 +1373,7 @@ final class AppModel: ObservableObject {
 
         do {
             let options = settings.clipboardImageOptions
+            guard purchaseManager.isPro || (!options.resizeRetinaTo1x && !options.outputWebP) else { return }
             guard !options.outputWebP || ImageCompressor.webPEncodingAvailable else {
                 throw ImageCompressionError.webPUnavailable
             }
@@ -1508,7 +1513,7 @@ final class AppModel: ObservableObject {
             return .rejected
         }
         if let watchRule {
-            guard generatedOutputPaths[processingPath] == nil,
+            guard !isGeneratedOutput(url),
                   watchRule.accepts(url, size: Self.fileSize(at: url)) else { return .rejected }
         }
 
@@ -1537,19 +1542,19 @@ final class AppModel: ObservableObject {
             return .rejected
         }
         let selectedImageOutputFormat = profileOverride?.imageFileOutputFormat ?? settings.imageFileOutputFormat
+        let selectedRetinaDownscale = profileOverride?.retinaDownscaleEnabled ?? settings.retinaDownscaleEnabled
+        let selectedGIFConversion = ext == "mov" && (profileOverride?.gifConversionEnabled ?? settings.gifConversionEnabled)
         if isImage, selectedImageOutputFormat == .webP, !purchaseManager.isPro {
             if reportStatus { statusMessage = "文件图片输出 WebP 需要 DropSqueeze Pro" }
             promptPro(.feature(.fileWebPOutput))
             return .rejected
         }
-        if isImage, profileOverride?.retinaDownscaleEnabled == true, !purchaseManager.isPro {
+        if isImage, selectedRetinaDownscale, !purchaseManager.isPro {
             if reportStatus { statusMessage = "Retina 缩放配置需要 DropSqueeze Pro" }
             promptPro(.feature(.retinaDownscale))
             return .rejected
         }
-        if ext == "mov",
-           profileOverride?.gifConversionEnabled == true,
-           !purchaseManager.isPro {
+        if selectedGIFConversion, !purchaseManager.isPro {
             if reportStatus { statusMessage = "MOV 转 GIF 配置需要 DropSqueeze Pro" }
             promptPro(.feature(.gifConversion))
             return .rejected
@@ -1597,11 +1602,10 @@ final class AppModel: ObservableObject {
         activeProgressID = progressID
         activeFileSource = source
         currentFileName = url.lastPathComponent
-        let selectedGIFConversion = ext == "mov" && (profileOverride?.gifConversionEnabled ?? settings.gifConversionEnabled)
-        let videoCanBeCancelled = isVideo && !selectedGIFConversion
-        let videoCancellation = videoCanBeCancelled ? VideoTranscoderCancellation() : nil
+        let videoShowsProgress = isVideo && !selectedGIFConversion
+        let videoCancellation = isVideo ? VideoTranscoderCancellation() : nil
         activeVideoCancellation = videoCancellation
-        currentProgress = videoCanBeCancelled ? 0 : nil
+        currentProgress = videoShowsProgress ? 0 : nil
         defer {
             if activeProgressID == progressID {
                 activeProgressID = nil
@@ -1648,7 +1652,7 @@ final class AppModel: ObservableObject {
                 let options: ImageCompressionOptions
                 if let profileOverride {
                     options = ImageCompressionOptions(
-                        resizeRetinaTo1x: profileOverride.retinaDownscaleEnabled ?? settings.retinaDownscaleEnabled,
+                        resizeRetinaTo1x: selectedRetinaDownscale,
                         outputWebP: selectedImageOutputFormat == .webP,
                         outputTypeIdentifier: selectedImageOutputFormat.typeIdentifier,
                         maxPixelDimension: profileOverride.imageResizePreset.maxPixelDimension,
@@ -1688,7 +1692,9 @@ final class AppModel: ObservableObject {
                 didConvertImageFormat = ImageCompressor.typeIdentifier(forFileExtension: ext) != compressed.typeIdentifier
             } else {
                 if selectedGIFConversion {
-                    outputURL = try await GIFGenerator.generateSmallerGIF(from: url, outputDirectory: outputDirectory)
+                    outputURL = try await GIFGenerator.generateSmallerGIF(
+                        from: url, outputDirectory: outputDirectory, cancellation: videoCancellation
+                    )
                 } else {
                     let selectedVideoProfile = profileOverride
                     outputURL = try await VideoTranscoder.transcodeToSmallerMP4(
@@ -1716,7 +1722,8 @@ final class AppModel: ObservableObject {
             }
 
             if let outputNameTemplate {
-                outputURL = try applyOutputNameTemplate(outputNameTemplate, to: outputURL, sourceURL: url)
+                // The default sidecar is already complete. Keep it if the preferred name cannot be used.
+                outputURL = (try? applyOutputNameTemplate(outputNameTemplate, to: outputURL, sourceURL: url)) ?? outputURL
             }
 
             registerGeneratedOutput(outputURL)
@@ -1765,9 +1772,12 @@ final class AppModel: ObservableObject {
             showFloatingPillHandler?()
             return .compressed(outcome)
         } catch {
-            if let videoError = error as? VideoTranscodingError, case .cancelled = videoError {
+            switch error {
+            case VideoTranscodingError.cancelled, GIFGenerationError.cancelled:
                 if reportStatus { setStatus("已取消：%@", .text(url.lastPathComponent)) }
                 return .cancelled
+            default:
+                break
             }
             if reportStatus {
                 setStatus("%@：%@", .text(url.lastPathComponent), .error(error))
@@ -1915,7 +1925,15 @@ final class AppModel: ObservableObject {
 
     // MARK: - Generated outputs
 
-    private func registerGeneratedOutput(_ url: URL) {
+    private func isGeneratedOutput(_ url: URL) -> Bool {
+        guard let recordedAt = generatedOutputPaths[url.standardizedFileURL.path],
+              Date().timeIntervalSince(recordedAt) < Self.generatedOutputRetention,
+              let values = try? URL(fileURLWithPath: url.path).resourceValues(forKeys: [.contentModificationDateKey, .creationDateKey]),
+              let modifiedAt = values.contentModificationDate else { return false }
+        return modifiedAt <= recordedAt && (values.creationDate ?? modifiedAt) <= recordedAt
+    }
+
+    func registerGeneratedOutput(_ url: URL) {
         generatedOutputPaths[url.standardizedFileURL.path] = Date()
         let cutoff = Date().addingTimeInterval(-Self.generatedOutputRetention)
         generatedOutputPaths = generatedOutputPaths.filter { $0.value >= cutoff }
@@ -1948,30 +1966,18 @@ final class AppModel: ObservableObject {
         date.locale = Locale(identifier: "en_US_POSIX")
         date.dateFormat = "yyyyMMdd-HHmmss"
         var stem = template
-            .replacingOccurrences(of: "{name}", with: inputStem)
             .replacingOccurrences(of: "{date}", with: date.string(from: Date()))
-        stem = String(stem.filter { $0 != "/" && $0 != ":" }.prefix(120))
+            .replacingOccurrences(of: "{name}", with: inputStem)
+        stem = String(stem.filter { $0 != "/" && $0 != ":" && $0 != "\0" }.prefix(120))
             .trimmingCharacters(in: CharacterSet(charactersIn: ". "))
         if stem.isEmpty || stem == "." || stem == ".." { stem = "compressed" }
         let ext = outputURL.pathExtension
         let directory = outputURL.deletingLastPathComponent()
         // In the same folder, a name identical to the source looks like a brand new file to the
         // folder watcher, so the copy always keeps a suffix.
-        if directory.standardizedFileURL == sourceURL.deletingLastPathComponent().standardizedFileURL,
-           stem.caseInsensitiveCompare(inputStem) == .orderedSame {
-            stem += "-compressed"
-        }
-        var suffix = 1
-        while true {
-            let candidateName = suffix == 1 ? "\(stem).\(ext)" : "\(stem)-\(suffix).\(ext)"
-            let candidate = directory.appendingPathComponent(candidateName)
-            if candidate.standardizedFileURL == outputURL.standardizedFileURL { return outputURL }
-            guard FileManager.default.fileExists(atPath: candidate.path) else {
-                try FileManager.default.moveItem(at: outputURL, to: candidate)
-                return candidate
-            }
-            suffix += 1
-        }
+        let needsTag = directory.standardizedFileURL == sourceURL.deletingLastPathComponent().standardizedFileURL
+            && stem.caseInsensitiveCompare(inputStem) == .orderedSame
+        return try SidecarOutput.publish(outputURL, stem: stem, tag: needsTag ? "-compressed" : "", extension: ext)
     }
 
     private func handleEntitlementChange(isPro: Bool) {

@@ -54,13 +54,18 @@ enum GIFGenerator {
     private static let maximumDuration = 15.0
     private static let maximumDimension = 1280.0
 
-    static func generateSmallerGIF(from inputURL: URL, outputDirectory: URL? = nil) async throws -> URL {
+    static func generateSmallerGIF(
+        from inputURL: URL,
+        outputDirectory: URL? = nil,
+        cancellation: VideoTranscoderCancellation? = nil
+    ) async throws -> URL {
         try await generateGIF(
             from: inputURL,
             framesPerSecond: Int(maximumFramesPerSecond),
             maximumDimension: Int(maximumDimension),
             requiresSmallerOutput: true,
             outputSuffix: "compressed",
+            cancellation: cancellation,
             outputDirectory: outputDirectory
         )
     }
@@ -75,7 +80,7 @@ enum GIFGenerator {
         cancellation: VideoTranscoderCancellation? = nil,
         outputDirectory: URL? = nil
     ) async throws -> URL {
-        guard cancellation?.isCancelled != true else { throw GIFGenerationError.cancelled }
+        guard cancellation?.isCancelled != true, !Task.isCancelled else { throw GIFGenerationError.cancelled }
         guard (1...Int(maximumFramesPerSecond)).contains(framesPerSecond),
               (128...Int(maximumDimensionLimit)).contains(maximumDimension) else {
             throw GIFGenerationError.invalidOptions
@@ -183,6 +188,7 @@ enum GIFGenerator {
         guard reader.startReading() else {
             throw GIFGenerationError.readerUnavailable(reader.error?.localizedDescription ?? "无法开始读取视频")
         }
+        defer { if reader.status == .reading { reader.cancelReading() } }
 
         let context = CIContext(options: [.useSoftwareRenderer: false])
         var nextFrameTime = 0.0
@@ -224,7 +230,10 @@ enum GIFGenerator {
             if frameCount >= expectedFrameCount { break }
         }
 
-        if cancellation?.isCancelled == true { throw GIFGenerationError.cancelled }
+        if cancellation?.isCancelled == true || reader.status == .cancelled { throw GIFGenerationError.cancelled }
+        if reader.status == .failed {
+            throw GIFGenerationError.readerUnavailable(reader.error?.localizedDescription ?? "无法读取视频画面")
+        }
         guard frameCount > 0 else { throw GIFGenerationError.noFrames }
         guard CGImageDestinationFinalize(destination) else { throw GIFGenerationError.exportFailed }
 
@@ -235,20 +244,9 @@ enum GIFGenerator {
             throw GIFGenerationError.outputNotSmaller
         }
 
-        var counter = 1
-        while true {
-            let name = counter == 1
-                ? "\(inputURL.deletingPathExtension().lastPathComponent)-\(outputSuffix).gif"
-                : "\(inputURL.deletingPathExtension().lastPathComponent)-\(outputSuffix)-\(counter).gif"
-            let outputURL = directory.appendingPathComponent(name)
-            do {
-                try fileManager.moveItem(at: temporaryURL, to: outputURL)
-                return outputURL
-            } catch {
-                guard fileManager.fileExists(atPath: outputURL.path) else { throw error }
-                counter += 1
-            }
-        }
+        if cancellation?.isCancelled == true { throw GIFGenerationError.cancelled }
+        let stem = inputURL.deletingPathExtension().lastPathComponent
+        return try SidecarOutput.publish(temporaryURL, stem: stem, tag: "-" + outputSuffix, extension: "gif")
     }
 
     private static let maximumDimensionLimit = 1280.0

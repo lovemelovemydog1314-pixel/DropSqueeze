@@ -240,6 +240,7 @@ enum VideoTranscoder {
         cancellation: VideoTranscoderCancellation? = nil,
         onProgress: (@Sendable (Double) -> Void)? = nil
     ) async throws -> URL {
+        guard cancellation?.isCancelled != true, !Task.isCancelled else { throw VideoTranscodingError.cancelled }
         let targetSizeMB = maximumSizeMB.flatMap { (1...5_000).contains($0) ? $0 : nil }
         let sourceAsset = AVURLAsset(url: inputURL)
         if let trimRange {
@@ -263,7 +264,7 @@ enum VideoTranscoder {
         let fileManager = FileManager.default
         let directory = outputDirectory ?? inputURL.deletingLastPathComponent()
         let stem = inputURL.deletingPathExtension().lastPathComponent
-        let outputURL = uniqueOutputURL(in: directory, stem: stem, suffix: trimRange == nil ? "compressed" : "edited")
+        let outputTag = trimRange == nil ? "-compressed" : "-edited"
         var fileLengthLimits = targetSizeMB == nil ? [preset.fileLengthLimit].compactMap { $0 } : []
         if let targetSizeMB {
             let maximumBytes = Int64(targetSizeMB) * 1_000_000
@@ -288,7 +289,7 @@ enum VideoTranscoder {
         var foundOutputWithinLimit = false
 
         for (attemptIndex, presetName) in attemptNames.enumerated() {
-            guard cancellation?.isCancelled != true else { throw VideoTranscodingError.cancelled }
+            guard cancellation?.isCancelled != true, !Task.isCancelled else { throw VideoTranscodingError.cancelled }
             let isCompatible = await AVAssetExportSession.compatibility(
                 ofExportPreset: presetName,
                 with: asset,
@@ -323,7 +324,8 @@ enum VideoTranscoder {
                 continue
             }
 
-            guard let resultSize = try fileManager.attributesOfItem(atPath: temporaryURL.path)[.size] as? NSNumber else {
+            guard let resultSize = try fileManager.attributesOfItem(atPath: temporaryURL.path)[.size] as? NSNumber,
+                  resultSize.int64Value > 0 else {
                 lastExportError = VideoTranscodingError.exportFailed("无法读取转码结果大小")
                 continue
             }
@@ -336,7 +338,8 @@ enum VideoTranscoder {
                 lastExportError = VideoTranscodingError.outputNotSmaller
                 continue
             }
-            try fileManager.moveItem(at: temporaryURL, to: outputURL)
+            guard cancellation?.isCancelled != true, !Task.isCancelled else { throw VideoTranscodingError.cancelled }
+            let outputURL = try SidecarOutput.publish(temporaryURL, stem: stem, tag: outputTag, extension: "mp4")
             onProgress?(1)
             return outputURL
         }
@@ -405,16 +408,6 @@ enum VideoTranscoder {
         return composition
     }
 
-    private static func uniqueOutputURL(in directory: URL, stem: String, suffix: String = "compressed") -> URL {
-        let fileManager = FileManager.default
-        var counter = 1
-        var candidate = directory.appendingPathComponent("\(stem)-\(suffix).mp4")
-        while fileManager.fileExists(atPath: candidate.path) {
-            counter += 1
-            candidate = directory.appendingPathComponent("\(stem)-\(suffix)-\(counter).mp4")
-        }
-        return candidate
-    }
 }
 
 enum AudioExtractionError: LocalizedError {
@@ -442,7 +435,7 @@ enum AudioExtractor {
         cancellation: VideoTranscoderCancellation? = nil,
         outputDirectory: URL? = nil
     ) async throws -> URL {
-        guard cancellation?.isCancelled != true else { throw AudioExtractionError.cancelled }
+        guard cancellation?.isCancelled != true, !Task.isCancelled else { throw AudioExtractionError.cancelled }
         let asset = AVURLAsset(url: inputURL)
         if let trimRange {
             let sourceDuration = try await asset.load(.duration).seconds
@@ -500,14 +493,8 @@ enum AudioExtractor {
             throw AudioExtractionError.exportFailed("音频导出文件为空")
         }
 
+        guard cancellation?.isCancelled != true, !Task.isCancelled else { throw AudioExtractionError.cancelled }
         let stem = inputURL.deletingPathExtension().lastPathComponent
-        var candidate = directory.appendingPathComponent("\(stem)-audio.m4a")
-        var number = 2
-        while fileManager.fileExists(atPath: candidate.path) {
-            candidate = directory.appendingPathComponent("\(stem)-audio-\(number).m4a")
-            number += 1
-        }
-        try fileManager.moveItem(at: temporaryURL, to: candidate)
-        return candidate
+        return try SidecarOutput.publish(temporaryURL, stem: stem, tag: "-audio", extension: "m4a")
     }
 }

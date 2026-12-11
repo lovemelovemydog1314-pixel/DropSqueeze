@@ -148,7 +148,7 @@ final class ClipboardMonitor {
     static let processedPasteboardType = NSPasteboard.PasteboardType("com.dropsqueeze.processed")
 
     var onPayload: ((ClipboardPayload) -> Void)?
-    var onExternalChange: (() -> Void)?
+    var onChange: ((Int) -> Void)?
 
     private var timer: Timer?
     private var lastChangeCount = NSPasteboard.general.changeCount
@@ -173,8 +173,8 @@ final class ClipboardMonitor {
         guard changeCount != lastChangeCount else { return }
         lastChangeCount = changeCount
 
+        onChange?(changeCount)
         guard pasteboard.availableType(from: [Self.processedPasteboardType]) == nil else { return }
-        onExternalChange?()
 
         if let payload = Self.readPayload(from: pasteboard, changeCount: changeCount) {
             onPayload?(payload)
