@@ -51,9 +51,11 @@ final class PurchaseManager: ObservableObject {
     var onEntitlementChanged: ((Bool) -> Void)?
 
     private var transactionUpdatesTask: Task<Void, Never>?
+    private var subscriptionStatusTask: Task<Void, Never>?
 
     deinit {
         transactionUpdatesTask?.cancel()
+        subscriptionStatusTask?.cancel()
     }
 
     func start() {
@@ -62,6 +64,12 @@ final class PurchaseManager: ObservableObject {
             for await result in Transaction.updates {
                 guard !Task.isCancelled, let self else { return }
                 await self.handleTransactionUpdate(result)
+            }
+        }
+        subscriptionStatusTask = Task { [weak self] in
+            for await _ in Product.SubscriptionInfo.Status.updates {
+                guard !Task.isCancelled, let self else { return }
+                await self.refreshEntitlements()
             }
         }
         Task { await loadProducts() }
@@ -78,6 +86,8 @@ final class PurchaseManager: ObservableObject {
             }
             if products.isEmpty {
                 statusMessage = "商店暂时没有可用的 Pro 商品，请稍后重试。"
+            } else {
+                status = nil
             }
         } catch {
             setStatus("无法加载 App Store 商品：%@", error: error)

@@ -60,26 +60,31 @@ struct WatchOutputNamePattern: Equatable {
     private let isUsable: Bool
 
     init(template: String) {
+        let sanitized = String(template.filter { $0 != "/" && $0 != ":" && $0 != "\0" })
+            .trimmingCharacters(in: CharacterSet(charactersIn: ". "))
         var tokens: [Token] = []
         var literal = ""
-        var rest = Substring(template)
+        var rest = Substring(sanitized)
 
-        while let open = rest.firstIndex(of: "{"),
-              let close = rest[rest.index(after: open)...].firstIndex(of: "}") {
-            literal += rest[..<open]
-            let placeholder = rest[rest.index(after: open)..<close]
-            if !literal.isEmpty {
-                tokens.append(.literal(literal))
-                literal = ""
+        while !rest.isEmpty {
+            if rest.hasPrefix("{name}") {
+                if !literal.isEmpty {
+                    tokens.append(.literal(literal))
+                    literal = ""
+                }
+                tokens.append(.sourceName)
+                rest = rest.dropFirst("{name}".count)
+            } else if rest.hasPrefix("{date}") {
+                if !literal.isEmpty {
+                    tokens.append(.literal(literal))
+                    literal = ""
+                }
+                tokens.append(.timestamp)
+                rest = rest.dropFirst("{date}".count)
+            } else {
+                literal.append(rest.removeFirst())
             }
-            switch placeholder {
-            case "name": tokens.append(.sourceName)
-            case "date": tokens.append(.timestamp)
-            default: tokens.append(.literal("{" + placeholder + "}"))
-            }
-            rest = rest[rest.index(after: close)...]
         }
-        literal += rest
         if !literal.isEmpty { tokens.append(.literal(literal)) }
 
         self.tokens = tokens
@@ -677,6 +682,33 @@ struct SavedCompressionProfile: Codable, Identifiable, Equatable {
     }
 }
 
+enum DropZoneDockPosition: String, CaseIterable, Identifiable, Codable, Sendable, Equatable {
+    case topNotch
+    case leftEdge
+    case rightEdge
+    case floating
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .topNotch: return "顶部刘海"
+        case .leftEdge: return "屏幕左侧"
+        case .rightEdge: return "屏幕右侧"
+        case .floating: return "自由悬浮"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .topNotch: return "dock.rectangle"
+        case .leftEdge: return "sidebar.left"
+        case .rightEdge: return "sidebar.right"
+        case .floating: return "macwindow.on.rectangle"
+        }
+    }
+}
+
 @MainActor
 final class RulesSettings: ObservableObject {
     static let maximumAutomationRecipeCount = 20
@@ -702,10 +734,17 @@ final class RulesSettings: ObservableObject {
     @Published private(set) var completionSoundEnabled: Bool
     @Published private(set) var completionSoundName: String
     @Published private(set) var hapticFeedbackEnabled: Bool
+    @Published private(set) var globalHotkeysEnabled: Bool
+    @Published private(set) var preserveFolderStructure: Bool
+    @Published private(set) var dropZoneDockPosition: DropZoneDockPosition
+    @Published private(set) var dropZoneShakeToSummonEnabled: Bool
+    @Published private(set) var dropZonePinned: Bool
+    @Published private(set) var activeScenarioIdentifier: String?
     @Published private(set) var savedProfiles: [SavedCompressionProfile]
     @Published private(set) var automationRecipes: [AutomationWorkflowRecipe]
 
     private let defaults: UserDefaults
+    private var isApplyingProfile = false
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -735,6 +774,12 @@ final class RulesSettings: ObservableObject {
         completionSoundEnabled = defaults.object(forKey: "completionSoundEnabled") as? Bool ?? true
         completionSoundName = defaults.string(forKey: "completionSoundName") ?? CompressionFeedbackSound.pop.rawValue
         hapticFeedbackEnabled = defaults.object(forKey: "hapticFeedbackEnabled") as? Bool ?? true
+        globalHotkeysEnabled = defaults.object(forKey: "globalHotkeysEnabled") as? Bool ?? true
+        preserveFolderStructure = defaults.object(forKey: "preserveFolderStructure") as? Bool ?? true
+        dropZoneDockPosition = DropZoneDockPosition(rawValue: defaults.string(forKey: "dropZoneDockPosition") ?? "") ?? .topNotch
+        dropZoneShakeToSummonEnabled = defaults.object(forKey: "dropZoneShakeToSummonEnabled") as? Bool ?? true
+        dropZonePinned = defaults.object(forKey: "dropZonePinned") as? Bool ?? false
+        activeScenarioIdentifier = defaults.string(forKey: "activeScenarioIdentifier")
         if let data = defaults.data(forKey: "savedCompressionProfiles"),
            let profiles = try? PropertyListDecoder().decode([SavedCompressionProfile].self, from: data) {
             savedProfiles = profiles
@@ -799,6 +844,31 @@ final class RulesSettings: ObservableObject {
         defaults.set(enabled, forKey: "folderMonitoringEnabled")
     }
 
+    func setGlobalHotkeysEnabled(_ enabled: Bool) {
+        globalHotkeysEnabled = enabled
+        defaults.set(enabled, forKey: "globalHotkeysEnabled")
+    }
+
+    func setPreserveFolderStructure(_ enabled: Bool) {
+        preserveFolderStructure = enabled
+        defaults.set(enabled, forKey: "preserveFolderStructure")
+    }
+
+    func setDropZoneDockPosition(_ position: DropZoneDockPosition) {
+        dropZoneDockPosition = position
+        defaults.set(position.rawValue, forKey: "dropZoneDockPosition")
+    }
+
+    func setDropZoneShakeToSummonEnabled(_ enabled: Bool) {
+        dropZoneShakeToSummonEnabled = enabled
+        defaults.set(enabled, forKey: "dropZoneShakeToSummonEnabled")
+    }
+
+    func setDropZonePinned(_ pinned: Bool) {
+        dropZonePinned = pinned
+        defaults.set(pinned, forKey: "dropZonePinned")
+    }
+
     func set(_ feature: ProFeature, enabled: Bool) {
         switch feature {
         case .retinaDownscale:
@@ -808,7 +878,11 @@ final class RulesSettings: ObservableObject {
             clipboardWebPOutputEnabled = enabled
             defaults.set(enabled, forKey: "clipboardWebPOutputEnabled")
         case .fileWebPOutput:
-            setImageFileOutputFormat(enabled ? .webP : .original)
+            if enabled {
+                setImageFileOutputFormat(.webP)
+            } else if imageFileOutputFormat == .webP {
+                setImageFileOutputFormat(.original)
+            }
         case .gifConversion:
             gifConversionEnabled = enabled
             defaults.set(enabled, forKey: "gifConversionEnabled")
@@ -818,21 +892,25 @@ final class RulesSettings: ObservableObject {
     func setVideoOutputPreset(_ preset: VideoOutputPreset) {
         videoOutputPreset = preset
         defaults.set(preset.rawValue, forKey: "videoOutputPreset")
+        clearActiveScenarioIfManualChange()
     }
 
     func setVideoCodecPreference(_ preference: VideoCodecPreference) {
         videoCodecPreference = preference
         defaults.set(preference.rawValue, forKey: "videoCodecPreference")
+        clearActiveScenarioIfManualChange()
     }
 
     func setVideoBitrateTarget(_ target: VideoBitrateTarget) {
         videoBitrateTarget = target
         defaults.set(target.rawValue, forKey: "videoBitrateTarget")
+        clearActiveScenarioIfManualChange()
     }
 
     func setVideoFrameRate(_ frameRate: VideoFrameRate) {
         videoFrameRate = frameRate
         defaults.set(frameRate.rawValue, forKey: "videoFrameRate")
+        clearActiveScenarioIfManualChange()
     }
 
     func setVideoIncludesAudio(_ includesAudio: Bool) {
@@ -848,22 +926,26 @@ final class RulesSettings: ObservableObject {
         } else {
             defaults.removeObject(forKey: "videoMaximumSizeMB")
         }
+        clearActiveScenarioIfManualChange()
     }
 
     func setImageResizePreset(_ preset: ImageResizePreset) {
         imageResizePreset = preset
         defaults.set(preset.rawValue, forKey: "imageResizePreset")
+        clearActiveScenarioIfManualChange()
     }
 
     func setImageFileOutputFormat(_ format: ImageFileOutputFormat) {
         imageFileOutputFormat = format
         defaults.set(format.rawValue, forKey: "imageFileOutputFormat")
         defaults.set(format == .webP, forKey: "fileWebPOutputEnabled")
+        clearActiveScenarioIfManualChange()
     }
 
     func setImageQuality(_ quality: Double) {
         imageQuality = min(0.96, max(0.4, quality))
         defaults.set(imageQuality, forKey: "imageQuality")
+        clearActiveScenarioIfManualChange()
     }
 
     func setImageMaximumSizeMB(_ sizeMB: Double?) {
@@ -874,11 +956,13 @@ final class RulesSettings: ObservableObject {
         } else {
             defaults.removeObject(forKey: "imageMaximumSizeMB")
         }
+        clearActiveScenarioIfManualChange()
     }
 
     func setStripImageMetadata(_ enabled: Bool) {
         stripImageMetadata = enabled
         defaults.set(enabled, forKey: "stripImageMetadata")
+        clearActiveScenarioIfManualChange()
     }
 
     func setNotificationsEnabled(_ enabled: Bool) {
@@ -903,6 +987,62 @@ final class RulesSettings: ObservableObject {
 
     func applyScenario(_ scenario: CompressionScenario) {
         apply(scenario.profile)
+        setActiveScenarioIdentifier(CompressionProfileReference.identifier(for: scenario))
+    }
+
+    var activeScenario: CompressionScenario? {
+        if let activeScenarioIdentifier,
+           activeScenarioIdentifier.hasPrefix("scenario:"),
+           let scenario = CompressionScenario(rawValue: String(activeScenarioIdentifier.dropFirst("scenario:".count))) {
+            return scenario
+        }
+        return CompressionScenario.allCases.first { matchesProfile($0.profile) }
+    }
+
+    var activeSavedProfile: SavedCompressionProfile? {
+        guard let activeScenarioIdentifier,
+              activeScenarioIdentifier.hasPrefix("saved:"),
+              let id = UUID(uuidString: String(activeScenarioIdentifier.dropFirst("saved:".count))) else {
+            return nil
+        }
+        return savedProfiles.first(where: { $0.id == id })
+    }
+
+    var activeScenarioDisplayTitle: String {
+        if let scenario = activeScenario {
+            return L10n.tr(scenario.title)
+        }
+        if let saved = activeSavedProfile {
+            return saved.name
+        }
+        return L10n.tr("自定义")
+    }
+
+    private func matchesProfile(_ profile: SavedCompressionProfile) -> Bool {
+        imageResizePreset == profile.imageResizePreset
+            && abs(imageQuality - profile.imageQuality) < 0.001
+            && imageMaximumSizeMB == profile.imageMaximumSizeMB
+            && imageFileOutputFormat == profile.imageFileOutputFormat
+            && stripImageMetadata == profile.stripImageMetadata
+            && videoOutputPreset == profile.videoOutputPreset
+            && videoCodecPreference == profile.videoCodecPreference
+            && videoBitrateTarget == profile.videoBitrateTarget
+            && videoFrameRate == profile.videoFrameRate
+            && videoMaximumSizeMB == profile.videoMaximumSizeMB
+    }
+
+    private func setActiveScenarioIdentifier(_ identifier: String?) {
+        activeScenarioIdentifier = identifier
+        if let identifier {
+            defaults.set(identifier, forKey: "activeScenarioIdentifier")
+        } else {
+            defaults.removeObject(forKey: "activeScenarioIdentifier")
+        }
+    }
+
+    private func clearActiveScenarioIfManualChange() {
+        guard !isApplyingProfile else { return }
+        setActiveScenarioIdentifier(nil)
     }
 
     @discardableResult
@@ -927,10 +1067,13 @@ final class RulesSettings: ObservableObject {
         )
         savedProfiles.append(profile)
         persistProfiles()
+        setActiveScenarioIdentifier(CompressionProfileReference.identifier(for: profile))
         return profile
     }
 
     func apply(_ profile: SavedCompressionProfile) {
+        isApplyingProfile = true
+        defer { isApplyingProfile = false }
         setImageResizePreset(profile.imageResizePreset)
         setImageQuality(profile.imageQuality)
         setImageMaximumSizeMB(profile.imageMaximumSizeMB)
@@ -944,11 +1087,19 @@ final class RulesSettings: ObservableObject {
         setVideoMaximumSizeMB(profile.videoMaximumSizeMB)
         if let enabled = profile.retinaDownscaleEnabled { set(.retinaDownscale, enabled: enabled) }
         if let enabled = profile.gifConversionEnabled { set(.gifConversion, enabled: enabled) }
+        if savedProfiles.contains(where: { $0.id == profile.id }) {
+            setActiveScenarioIdentifier(CompressionProfileReference.identifier(for: profile))
+        } else {
+            setActiveScenarioIdentifier(nil)
+        }
     }
 
     func deleteProfile(_ id: UUID) {
         savedProfiles.removeAll { $0.id == id }
         persistProfiles()
+        if activeScenarioIdentifier == "saved:\(id.uuidString)" {
+            setActiveScenarioIdentifier(nil)
+        }
     }
 
     @discardableResult

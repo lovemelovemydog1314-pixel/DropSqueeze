@@ -138,6 +138,7 @@ struct HistoryItem: Codable, Identifiable {
     var savedBytes: Int64 { max(0, originalBytes - resultBytes) }
 
     init(
+        id: UUID = UUID(),
         name: String,
         kind: Kind,
         originalBytes: Int64,
@@ -148,7 +149,7 @@ struct HistoryItem: Codable, Identifiable {
         sourceDetails: MediaTechnicalDetails? = nil,
         outputDetails: MediaTechnicalDetails? = nil
     ) {
-        self.id = UUID()
+        self.id = id
         self.name = name
         self.kind = kind
         self.originalBytes = originalBytes
@@ -212,30 +213,61 @@ private enum FileProcessingResult {
     }
 }
 
+enum DropPresetSlot: String, CaseIterable, Identifiable {
+    case chatCompact
+    case webWebP
+    case mutedVideo
+
+    var id: String { rawValue }
+}
+
+enum DropModifierMode {
+    case standard
+    case aggressive
+    case highFidelity
+}
+
 private struct ManualQueueItem {
     let id: UUID
     let batchID: UUID
     let url: URL
     let securityScopeURL: URL
     var profileOverride: SavedCompressionProfile? = nil
+    var customOutputDirectory: URL? = nil
 }
 
 struct DroppedMediaFile {
     let url: URL
     let securityScopeURL: URL
+    let relativeSubdirectory: String?
+
+    init(url: URL, securityScopeURL: URL, relativeSubdirectory: String? = nil) {
+        self.url = url
+        self.securityScopeURL = securityScopeURL
+        self.relativeSubdirectory = relativeSubdirectory
+    }
 }
 
 enum BatchMediaFileScanner {
     static let defaultMaximumFiles = 2_000
+
+    static func normalizedFileURL(_ url: URL) -> URL {
+        let nsURL = url as NSURL
+        if nsURL.isFileReferenceURL(), let pathURL = nsURL.filePathURL {
+            return pathURL
+        }
+        return url.standardizedFileURL
+    }
 
     static func expand(_ urls: [URL], maximumFiles: Int = defaultMaximumFiles) -> [DroppedMediaFile] {
         guard maximumFiles > 0 else { return [] }
         var results: [DroppedMediaFile] = []
         var seenPaths = Set<String>()
 
-        for url in urls where url.isFileURL {
-            let startedAccess = url.startAccessingSecurityScopedResource()
-            defer { if startedAccess { url.stopAccessingSecurityScopedResource() } }
+        for rawURL in urls where rawURL.isFileURL {
+            let startedAccess = rawURL.startAccessingSecurityScopedResource()
+            defer { if startedAccess { rawURL.stopAccessingSecurityScopedResource() } }
+            let url = normalizedFileURL(rawURL)
             guard let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
                   values.isSymbolicLink == false else { continue }
             if values.isDirectory == true {
@@ -248,7 +280,12 @@ enum BatchMediaFileScanner {
                         if results.count >= maximumFiles { break }
                         guard isSupported(fileURL, within: url),
                               seenPaths.insert(fileURL.standardizedFileURL.path).inserted else { continue }
-                        results.append(DroppedMediaFile(url: fileURL, securityScopeURL: url))
+                        let rootComponents = url.standardizedFileURL.pathComponents
+                        let fileDirComponents = fileURL.deletingLastPathComponent().standardizedFileURL.pathComponents
+                        let relativeComponents = fileDirComponents.dropFirst(rootComponents.count)
+                        if relativeComponents.first == "Compressed" { continue }
+                        let relativeSubdir = relativeComponents.joined(separator: "/")
+                        results.append(DroppedMediaFile(url: fileURL, securityScopeURL: url, relativeSubdirectory: relativeSubdir))
                     }
                 }
             } else if isSupported(url), seenPaths.insert(url.standardizedFileURL.path).inserted {
@@ -260,12 +297,14 @@ enum BatchMediaFileScanner {
     }
 
     static func isRegularInput(_ url: URL, within directory: URL? = nil) -> Bool {
-        guard url.isFileURL,
-              let values = try? URL(fileURLWithPath: url.path).resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+        let resolvedURL = normalizedFileURL(url)
+        guard resolvedURL.isFileURL,
+              let values = try? resolvedURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
               values.isRegularFile == true, values.isSymbolicLink == false else { return false }
         guard let directory else { return true }
-        let root = directory.resolvingSymlinksInPath().standardizedFileURL.pathComponents
-        let file = url.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+        let resolvedDirectory = normalizedFileURL(directory)
+        let root = resolvedDirectory.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+        let file = resolvedURL.resolvingSymlinksInPath().standardizedFileURL.pathComponents
         return file.count > root.count && file.starts(with: root)
     }
 
@@ -429,6 +468,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var isProcessing = false
     @Published private(set) var canUndoClipboardCompression = false
     @Published private(set) var clipboardCollectionItems: [ClipboardCollectionItem] = []
+    @Published private(set) var dropShelfItems: [HistoryItem] = []
+    @Published private(set) var dropZoneNotice: String?
     @Published private(set) var isDropZoneVisible = UserDefaults.standard.bool(forKey: "DropSqueeze.DropZoneVisible")
     @Published private(set) var dropRequestCount = 0
     @Published private(set) var paywallRequest: PaywallRequest?
@@ -439,9 +480,15 @@ final class AppModel: ObservableObject {
 
     var showDropZoneHandler: (() -> Void)?
     var hideDropZoneHandler: (() -> Void)?
+    var dropZoneIsPresentedProvider: (() -> Bool)?
     var dropAcceptedHandler: (() -> Void)?
     var showPaywallHandler: (() -> Void)?
+    var showVideoQuickEditHandler: (() -> Void)?
+    var showComparisonHandler: ((HistoryItem) -> Void)?
+    var showSavingsCardHandler: (() -> Void)?
+    var showPrivacyPolicyHandler: (() -> Void)?
     var showFloatingPillHandler: (() -> Void)?
+    var globalHotkeysChangedHandler: ((Bool) -> Void)?
     var compressionNotificationHandler: ((CompressionNotice) -> Void)?
 
     private enum FileSource: Equatable {
@@ -466,12 +513,14 @@ final class AppModel: ObservableObject {
     private var clipboardCollection = ClipboardCollectionBuffer()
     private let fileProcessingGate = FileProcessingGate()
     private let usageTracker = UsageTracker()
+    private let reviewPromptTracker = ReviewPromptTracker()
     private var folderBookmarks: [FolderBookmark] = []
     private var directoryWatchers: [UUID: DirectoryWatcher] = [:]
     private var scopedFolderURLs: [UUID: URL] = [:]
     private var pendingClipboardPayload: ClipboardPayload?
     private var clipboardGeneration = UUID()
     private var manualQueueGeneration = UUID()
+    private var dropZoneNoticeWorkItem: DispatchWorkItem?
     private var recognitionTask: Task<Void, Never>?
     private var manualFileQueue: [ManualQueueItem] = []
     private var manualQueueBatches: [UUID: ManualQueueBatch] = [:]
@@ -486,6 +535,7 @@ final class AppModel: ObservableObject {
     private var undoActionID: UUID?
     private var processingCount = 0
     private var didStart = false
+    private var isAutomationActive = false
 
     private let folderBookmarksKey = "monitoredFolderBookmarks"
     private let legacyBookmarkKey = "watchedFolderBookmark"
@@ -582,6 +632,8 @@ final class AppModel: ObservableObject {
 
     func stop() {
         didStart = false
+        isAutomationActive = false
+        reviewPromptTracker.cancelPendingPrompt()
         invalidateClipboardWork()
         clearRecognizedText()
         clipboardMonitor.stop()
@@ -721,6 +773,7 @@ final class AppModel: ObservableObject {
         panel.allowsMultipleSelection = false
         panel.directoryURL = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
 
+        NSApp.activate(ignoringOtherApps: true)
         guard panel.runModal() == .OK, let url = panel.url else { return }
         guard !folderBookmarks.contains(where: { $0.path == url.path }) else {
             statusMessage = "此文件夹已添加"
@@ -764,6 +817,7 @@ final class AppModel: ObservableObject {
         panel.directoryURL = currentFolder
             ?? FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
 
+        NSApp.activate(ignoringOtherApps: true)
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             let data = try url.bookmarkData(
@@ -812,27 +866,68 @@ final class AppModel: ObservableObject {
         setFolderMonitoringEnabled(false)
     }
 
-    func processDroppedURLs(_ urls: [URL]) {
+    func setGlobalHotkeysEnabled(_ enabled: Bool) {
+        settings.setGlobalHotkeysEnabled(enabled)
+        globalHotkeysChangedHandler?(enabled)
+    }
+
+    func setPreserveFolderStructure(_ enabled: Bool) {
+        settings.setPreserveFolderStructure(enabled)
+    }
+
+    func processDroppedURLs(
+        _ urls: [URL],
+        presetSlot: DropPresetSlot? = nil,
+        modifierMode: DropModifierMode = .standard
+    ) {
+        clearDropZoneNotice()
+        NSLog("[DropZone] processDroppedURLs inputCount=%d urls=%@",
+              urls.count,
+              urls.map(\.absoluteString).joined(separator: ", "))
         let validURLs = expandDroppedFiles(urls)
+        NSLog("[DropZone] processDroppedURLs expandedCount=%d", validURLs.count)
         guard !validURLs.isEmpty else { return }
         guard validURLs.count == 1 || purchaseManager.isPro else {
             statusMessage = "批量压缩需要 DropSqueeze Pro"
+            showDropZoneNotice(statusMessage)
             requestPro(for: .batchCompression)
             return
         }
+        let overrideProfile = resolvedDropProfileOverride(presetSlot: presetSlot, modifierMode: modifierMode)
         dropRequestCount += 1
         dropAcceptedHandler?()
         let batchID = UUID()
         manualQueueBatches[batchID] = ManualQueueBatch(remainingCount: validURLs.count)
         let queueItems = validURLs.map { file in
             let id = UUID()
+            let structuredOutputDir: URL?
+            if settings.preserveFolderStructure, let rel = file.relativeSubdirectory {
+                let rootDir: URL
+                if let outputFolderURL {
+                    rootDir = outputFolderURL.appendingPathComponent(file.securityScopeURL.lastPathComponent + "_compressed", isDirectory: true)
+                } else {
+                    rootDir = file.securityScopeURL.appendingPathComponent("Compressed", isDirectory: true)
+                }
+                structuredOutputDir = rel.isEmpty ? rootDir : rootDir.appendingPathComponent(rel, isDirectory: true)
+            } else {
+                structuredOutputDir = nil
+            }
             queueJobs.append(CompressionQueueJob(
                 id: id,
                 url: file.url,
                 securityScopeURL: file.securityScopeURL,
-                state: .queued
+                state: .queued,
+                profileIdentifier: CompressionProfileReference.currentIdentifier,
+                profileOverride: overrideProfile
             ))
-            return ManualQueueItem(id: id, batchID: batchID, url: file.url, securityScopeURL: file.securityScopeURL)
+            return ManualQueueItem(
+                id: id,
+                batchID: batchID,
+                url: file.url,
+                securityScopeURL: file.securityScopeURL,
+                profileOverride: overrideProfile,
+                customOutputDirectory: structuredOutputDir
+            )
         }
         manualFileQueue.append(contentsOf: queueItems)
         trimQueueHistory()
@@ -841,6 +936,87 @@ final class AppModel: ObservableObject {
         isManualQueuePaused = false
         isManualQueueRunning = true
         Task { await drainManualQueue() }
+    }
+
+    private func resolvedDropProfileOverride(
+        presetSlot: DropPresetSlot?,
+        modifierMode: DropModifierMode
+    ) -> SavedCompressionProfile? {
+        if let presetSlot {
+            switch presetSlot {
+            case .chatCompact:
+                return SavedCompressionProfile(
+                    name: "Chat Compact",
+                    imageResizePreset: .max1920,
+                    imageQuality: 0.78,
+                    imageFileOutputFormat: .original,
+                    stripImageMetadata: true,
+                    videoOutputPreset: .standard720p,
+                    videoCodecPreference: settings.videoCodecPreference,
+                    videoBitrateTarget: .economy,
+                    videoFrameRate: settings.videoFrameRate,
+                    videoIncludesAudio: settings.videoIncludesAudio,
+                    videoMaximumSizeMB: 10,
+                    imageMaximumSizeMB: 2.0
+                )
+            case .webWebP:
+                return SavedCompressionProfile(
+                    name: "Web WebP",
+                    imageResizePreset: .max1920,
+                    imageQuality: 0.84,
+                    imageFileOutputFormat: ImageCompressor.webPEncodingAvailable ? .webP : .jpeg,
+                    stripImageMetadata: true,
+                    videoOutputPreset: settings.videoOutputPreset,
+                    videoCodecPreference: settings.videoCodecPreference,
+                    videoBitrateTarget: settings.videoBitrateTarget,
+                    videoFrameRate: settings.videoFrameRate,
+                    videoIncludesAudio: settings.videoIncludesAudio
+                )
+            case .mutedVideo:
+                return SavedCompressionProfile(
+                    name: "Muted Recording",
+                    imageResizePreset: settings.imageResizePreset,
+                    imageQuality: settings.imageQuality,
+                    imageFileOutputFormat: settings.imageFileOutputFormat,
+                    stripImageMetadata: settings.stripImageMetadata,
+                    videoOutputPreset: .standard720p,
+                    videoCodecPreference: settings.videoCodecPreference,
+                    videoBitrateTarget: settings.videoBitrateTarget,
+                    videoFrameRate: settings.videoFrameRate,
+                    videoIncludesAudio: false
+                )
+            }
+        }
+        switch modifierMode {
+        case .standard:
+            return nil
+        case .aggressive:
+            return SavedCompressionProfile(
+                name: "Aggressive",
+                imageResizePreset: .max1920,
+                imageQuality: 0.65,
+                imageFileOutputFormat: settings.imageFileOutputFormat,
+                stripImageMetadata: true,
+                videoOutputPreset: .standard720p,
+                videoCodecPreference: settings.videoCodecPreference,
+                videoBitrateTarget: .economy,
+                videoFrameRate: settings.videoFrameRate,
+                videoIncludesAudio: settings.videoIncludesAudio
+            )
+        case .highFidelity:
+            return SavedCompressionProfile(
+                name: "High Fidelity",
+                imageResizePreset: .original,
+                imageQuality: 0.94,
+                imageFileOutputFormat: .original,
+                stripImageMetadata: false,
+                videoOutputPreset: .high1080p,
+                videoCodecPreference: settings.videoCodecPreference,
+                videoBitrateTarget: .automatic,
+                videoFrameRate: .original,
+                videoIncludesAudio: true
+            )
+        }
     }
 
     func pauseManualQueue() {
@@ -960,6 +1136,7 @@ final class AppModel: ObservableObject {
                 notifyOnSuccess: false,
                 securityScopeURL: item.securityScopeURL,
                 profileOverride: item.profileOverride,
+                customOutputDirectory: item.customOutputDirectory,
                 shouldStart: { self.manualQueueGeneration == generation },
                 onProgress: { [weak self] progress in
                     Task { @MainActor [weak self] in self?.updateQueueProgress(item.id, progress: progress) }
@@ -969,12 +1146,21 @@ final class AppModel: ObservableObject {
             let cancelled: Bool
             if case .cancelled = result { cancelled = true } else { cancelled = false }
             let finishedStatus = statusText
-            let savedSize = outcome.map { formattedSize($0.originalBytes - $0.resultBytes) }
             let detailProvider: (@MainActor () -> String)?
             if cancelled {
                 detailProvider = nil
-            } else if let savedSize {
-                detailProvider = { L10n.tr("节省 %@", savedSize) }
+            } else if let outcome {
+                if outcome.didConvertFormat && outcome.resultBytes >= outcome.originalBytes {
+                    if outcome.resultBytes == outcome.originalBytes {
+                        detailProvider = { L10n.tr("格式转换 · 体积不变") }
+                    } else {
+                        let increase = formattedSize(outcome.resultBytes - outcome.originalBytes)
+                        detailProvider = { L10n.tr("格式转换 · 增加 %@", increase) }
+                    }
+                } else {
+                    let savedSize = formattedSize(max(0, outcome.originalBytes - outcome.resultBytes))
+                    detailProvider = { L10n.tr("节省 %@", savedSize) }
+                }
             } else {
                 detailProvider = { Self.localizedStatus(finishedStatus) }
             }
@@ -1003,6 +1189,9 @@ final class AppModel: ObservableObject {
             setStatus("已加入前 %d 个支持的文件；超出部分未加入队列", .integer(BatchMediaFileScanner.defaultMaximumFiles))
         } else if results.isEmpty {
             statusMessage = "没有找到支持的图片、视频或 PDF 文件"
+            showDropZoneNotice(statusMessage)
+            NSLog("[DropZone] expandDroppedFiles found 0 supported files from %@",
+                  urls.map(\.absoluteString).joined(separator: ", "))
         }
         return results
     }
@@ -1144,14 +1333,30 @@ final class AppModel: ObservableObject {
     }
 
     func requestPro(for reason: PaywallReason) {
-        if paywallRequest == nil {
-            paywallRequest = PaywallRequest(reason: reason, weeklySavedBytes: usageTracker.weeklySavedBytes)
-        }
-        showPaywallHandler?()
+        guard let showPaywallHandler else { return }
+        reviewPromptTracker.cancelPendingPrompt()
+        paywallRequest = PaywallRequest(reason: reason, weeklySavedBytes: usageTracker.weeklySavedBytes)
+        showPaywallHandler()
     }
 
     func dismissPaywall() {
         paywallRequest = nil
+    }
+
+    func requestVideoQuickEdit() {
+        showVideoQuickEditHandler?()
+    }
+
+    func requestComparison(for item: HistoryItem) {
+        showComparisonHandler?(item)
+    }
+
+    func requestSavingsCard() {
+        showSavingsCardHandler?()
+    }
+
+    func requestPrivacyPolicy() {
+        showPrivacyPolicyHandler?()
     }
 
     func clearHistory() {
@@ -1272,7 +1477,178 @@ final class AppModel: ObservableObject {
         UserDefaults.standard.set(isVisible, forKey: "DropSqueeze.DropZoneVisible")
     }
 
+    var isDropZoneCurrentlyPresented: Bool {
+        isDropZoneVisible || (dropZoneIsPresentedProvider?() == true)
+    }
+
+    var dropShelfValidOutputURLs: [URL] {
+        dropShelfItems.compactMap { item in
+            guard let url = item.resolvedOutputURL else { return nil }
+            let started = url.startAccessingSecurityScopedResource()
+            defer { if started { url.stopAccessingSecurityScopedResource() } }
+            return FileManager.default.fileExists(atPath: url.path) ? url : nil
+        }
+    }
+
+    var dropShelfTotalOriginalBytes: Int64 {
+        dropShelfItems.reduce(0) { $0 + $1.originalBytes }
+    }
+
+    var dropShelfTotalResultBytes: Int64 {
+        dropShelfItems.reduce(0) { $0 + $1.resultBytes }
+    }
+
+    var dropShelfTotalSavedBytes: Int64 {
+        dropShelfItems.reduce(0) { $0 + $1.savedBytes }
+    }
+
+    var dropShelfSavingPercent: Int {
+        savingPercent(originalBytes: dropShelfTotalOriginalBytes, resultBytes: dropShelfTotalResultBytes)
+    }
+
+    func savingPercent(for item: HistoryItem) -> Int {
+        savingPercent(originalBytes: item.originalBytes, resultBytes: item.resultBytes)
+    }
+
+    var activeProcessingThumbnailURL: URL? {
+        queueJobs.first(where: { $0.state == .processing })?.url
+    }
+
+    func clearDropShelf() {
+        dropShelfItems.removeAll()
+        clearDropZoneNotice()
+    }
+
+    private var dropShelfStagingDirectory: URL? {
+        guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
+        let dir = caches.appendingPathComponent("DropSqueezeShelf", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func showDropZoneNotice(_ message: String) {
+        dropZoneNoticeWorkItem?.cancel()
+        dropZoneNotice = message
+        let work = DispatchWorkItem { [weak self] in
+            self?.dropZoneNotice = nil
+        }
+        dropZoneNoticeWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.0, execute: work)
+    }
+
+    private func clearDropZoneNotice() {
+        dropZoneNoticeWorkItem?.cancel()
+        dropZoneNoticeWorkItem = nil
+        dropZoneNotice = nil
+    }
+
+    func setDropShelfItemsForTesting(_ items: [HistoryItem]) {
+        dropShelfItems = items
+    }
+
+    func removeDropShelfItem(_ item: HistoryItem) {
+        dropShelfItems.removeAll { $0.id == item.id }
+    }
+
+    @discardableResult
+    func copyOutputFilesToPasteboard(_ items: [HistoryItem]) -> Bool {
+        let urls = items.compactMap { item -> URL? in
+            guard let url = item.resolvedOutputURL else { return nil }
+            let started = url.startAccessingSecurityScopedResource()
+            defer { if started { url.stopAccessingSecurityScopedResource() } }
+            return FileManager.default.fileExists(atPath: url.path) ? url : nil
+        }
+        guard !urls.isEmpty else {
+            statusMessage = "压缩结果已移动或删除"
+            return false
+        }
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        guard pasteboard.writeObjects(filePasteboardItems(for: urls)) else {
+            statusMessage = "无法将内容放回剪贴板"
+            return false
+        }
+        if urls.count == 1, let first = urls.first {
+            setStatus("已复制文件：%@", .text(first.lastPathComponent))
+        } else {
+            setStatus("已复制 %d 个文件", .integer(urls.count))
+        }
+        return true
+    }
+
+    func revealOutputFiles(_ items: [HistoryItem]) {
+        let urls = items.compactMap { item -> URL? in
+            guard let url = item.resolvedOutputURL else { return nil }
+            let started = url.startAccessingSecurityScopedResource()
+            defer { if started { url.stopAccessingSecurityScopedResource() } }
+            return FileManager.default.fileExists(atPath: url.path) ? url : nil
+        }
+        guard !urls.isEmpty else {
+            statusMessage = "压缩结果已移动或删除"
+            return
+        }
+        NSWorkspace.shared.activateFileViewerSelecting(urls)
+    }
+
+    func canQuickAdjust(_ item: HistoryItem) -> Bool {
+        guard item.kind == .imageFile, let url = item.resolvedOutputURL else { return false }
+        let ext = url.pathExtension.lowercased()
+        guard ext != "svg" else { return false }
+        let started = url.startAccessingSecurityScopedResource()
+        defer { if started { url.stopAccessingSecurityScopedResource() } }
+        guard FileManager.default.fileExists(atPath: url.path) else { return false }
+        return ImageCompressor.typeIdentifier(forFileExtension: ext) != nil
+            || ImageCompressor.detectedTypeIdentifier(at: url) != nil
+    }
+
+    func downscaleShelfItem(_ item: HistoryItem) {
+        Task { await quickAdjustImageItem(item, scaleFactor: 0.5, jpegQuality: settings.imageQuality) }
+    }
+
+    func recompressShelfItem(_ item: HistoryItem) {
+        Task { await quickAdjustImageItem(item, scaleFactor: nil, jpegQuality: 0.62) }
+    }
+
+    func chooseFilesForDropZone() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = purchaseManager.isPro
+        panel.allowedContentTypes = [.image, .movie, .pdf, .svg]
+        panel.prompt = L10n.tr("压缩")
+        panel.begin { [weak self] response in
+            guard response == .OK, !panel.urls.isEmpty else { return }
+            Task { @MainActor [weak self] in
+                self?.processDroppedURLs(panel.urls)
+            }
+        }
+    }
+
+    func pasteFromClipboardIntoDropZone() {
+        guard let payload = ClipboardMonitor.currentPayload() else {
+            statusMessage = "剪贴板中没有可压缩的图片或文件"
+            return
+        }
+        switch payload {
+        case .files(let urls, _):
+            processDroppedURLs(urls)
+        case .image:
+            compressClipboardNow(aggressive: false)
+        }
+    }
+
+    private func appendToDropShelf(_ item: HistoryItem) {
+        if let outputPath = item.outputPath {
+            dropShelfItems.removeAll { $0.outputPath == outputPath }
+        }
+        dropShelfItems.insert(item, at: 0)
+        if dropShelfItems.count > 50 {
+            dropShelfItems = Array(dropShelfItems.prefix(50))
+        }
+    }
+
     private func activateAutomation() {
+        isAutomationActive = true
         configureClipboardMonitor()
         if settings.clipboardMonitoringEnabled || settings.clipboardCollectionEnabled { clipboardMonitor.start() }
         restoreFolderWatchers()
@@ -1348,8 +1724,168 @@ final class AppModel: ObservableObject {
         pendingClipboardPayload = nil
     }
 
-    private func clipboardWorkIsCurrent(_ generation: UUID, changeCount: Int) -> Bool {
-        generation == clipboardGeneration && settings.clipboardMonitoringEnabled
+    func compressClipboardNow(aggressive: Bool) {
+        let pasteboard = NSPasteboard.general
+        guard let payload = ClipboardMonitor.readPayload(from: pasteboard, changeCount: pasteboard.changeCount) else {
+            statusMessage = "剪贴板中没有可压缩的图片或文件"
+            return
+        }
+        let generation = clipboardGeneration
+        Task {
+            switch payload {
+            case .image(let data, let typeIdentifier, let changeCount):
+                await processClipboardImage(
+                    data: data,
+                    typeIdentifier: typeIdentifier,
+                    changeCount: changeCount,
+                    generation: generation,
+                    forceRun: true,
+                    aggressive: aggressive
+                )
+            case .files(let urls, _):
+                processDroppedURLs(urls, presetSlot: nil, modifierMode: aggressive ? .aggressive : .standard)
+            }
+        }
+    }
+
+    var canQuickAdjustLatestOutput: Bool {
+        if let latestOutputURL {
+            let ext = latestOutputURL.pathExtension.lowercased()
+            return ImageCompressor.typeIdentifier(forFileExtension: ext) != nil
+                || ImageCompressor.detectedTypeIdentifier(at: latestOutputURL) != nil
+        }
+        if case .image = undoAction {
+            return true
+        }
+        return false
+    }
+
+    func downscaleLatestOutput() {
+        Task { await quickAdjustLatestImage(scaleFactor: 0.5, jpegQuality: settings.imageQuality) }
+    }
+
+    func recompressLatestOutput() {
+        Task { await quickAdjustLatestImage(scaleFactor: nil, jpegQuality: 0.62) }
+    }
+
+    private func quickAdjustLatestImage(scaleFactor: Double?, jpegQuality: Double) async {
+        if let latestFileItem = history.first(where: { $0.kind != .clipboardImage && $0.resolvedOutputURL != nil }),
+           canQuickAdjust(latestFileItem) {
+            await quickAdjustImageItem(latestFileItem, scaleFactor: scaleFactor, jpegQuality: jpegQuality)
+            return
+        }
+
+        if case .image = undoAction {
+            let pasteboard = NSPasteboard.general
+            guard let payload = ClipboardMonitor.readPayload(from: pasteboard, changeCount: pasteboard.changeCount),
+                  case .image(let data, let typeIdentifier, _) = payload,
+                  let source = CGImageSourceCreateWithData(data as CFData, nil),
+                  let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                  let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue,
+                  let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue else { return }
+
+            let targetMaxDimension: Int? = scaleFactor.map { max(120, Int(max(width, height) * $0)) }
+            let options = ImageCompressionOptions(
+                resizeRetinaTo1x: false,
+                outputWebP: settings.clipboardWebPOutputEnabled,
+                outputTypeIdentifier: nil,
+                maxPixelDimension: targetMaxDimension,
+                jpegQuality: jpegQuality,
+                stripMetadata: settings.stripImageMetadata,
+                maximumOutputSizeMB: nil
+            )
+            if let compressed = try? await Task.detached(priority: .utility, operation: {
+                try ImageCompressor.compress(data: data, typeIdentifier: typeIdentifier, options: options)
+            }).value {
+                let item = NSPasteboardItem()
+                item.setData(compressed.data, forType: NSPasteboard.PasteboardType(compressed.typeIdentifier))
+                item.setData(Data([1]), forType: ClipboardMonitor.processedPasteboardType)
+                pasteboard.clearContents()
+                _ = pasteboard.writeObjects([item])
+                if !history.isEmpty {
+                    let prev = history[0]
+                    history[0] = HistoryItem(
+                        id: prev.id,
+                        name: prev.name,
+                        kind: prev.kind,
+                        originalBytes: prev.originalBytes,
+                        resultBytes: Int64(compressed.data.count)
+                    )
+                }
+                showFloatingPillHandler?()
+            }
+        }
+    }
+
+    private func quickAdjustImageItem(_ item: HistoryItem, scaleFactor: Double?, jpegQuality: Double) async {
+        guard let outputURL = item.resolvedOutputURL else { return }
+        let startedOutputFolder = outputFolderURL?.startAccessingSecurityScopedResource() ?? false
+        let startedOutputFile = outputURL.startAccessingSecurityScopedResource()
+        defer {
+            if startedOutputFile { outputURL.stopAccessingSecurityScopedResource() }
+            if startedOutputFolder { outputFolderURL?.stopAccessingSecurityScopedResource() }
+        }
+        guard let data = try? Data(contentsOf: outputURL),
+              let typeIdentifier = ImageCompressor.detectedTypeIdentifier(at: outputURL)
+                ?? ImageCompressor.typeIdentifier(forFileExtension: outputURL.pathExtension.lowercased()),
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue,
+              let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue else { return }
+
+        let targetMaxDimension: Int? = scaleFactor.map { max(120, Int(max(width, height) * $0)) }
+        let options = ImageCompressionOptions(
+            resizeRetinaTo1x: false,
+            outputWebP: false,
+            outputTypeIdentifier: typeIdentifier,
+            maxPixelDimension: targetMaxDimension,
+            jpegQuality: jpegQuality,
+            stripMetadata: settings.stripImageMetadata,
+            maximumOutputSizeMB: nil
+        )
+        guard let compressed = try? await Task.detached(priority: .utility, operation: {
+            try ImageCompressor.compress(data: data, typeIdentifier: typeIdentifier, options: options)
+        }).value else { return }
+
+        do {
+            try compressed.data.write(to: outputURL, options: [.atomic])
+        } catch {
+            return
+        }
+
+        let updatedOutputDetails = await MediaTechnicalDetails.read(from: outputURL, kind: item.kind)
+        let updatedItem = HistoryItem(
+            id: item.id,
+            name: item.name,
+            kind: item.kind,
+            originalBytes: item.originalBytes,
+            resultBytes: Int64(compressed.data.count),
+            sourceURL: item.resolvedSourceURL,
+            outputURL: outputURL,
+            sourceDetails: item.sourceDetails,
+            outputDetails: updatedOutputDetails ?? item.outputDetails
+        )
+        if let idx = history.firstIndex(where: { $0.id == item.id || $0.outputPath == item.outputPath }) {
+            history[idx] = updatedItem
+            defaults.set(try? PropertyListEncoder().encode(history), forKey: historyKey)
+        }
+        if let shelfIdx = dropShelfItems.firstIndex(where: { $0.id == item.id || $0.outputPath == item.outputPath }) {
+            dropShelfItems[shelfIdx] = updatedItem
+        }
+        CompressionFeedbackController.shared.playFeedback(
+            soundName: settings.completionSoundEnabled ? settings.completionSoundName : nil,
+            haptics: settings.hapticFeedbackEnabled
+        )
+        if !isDropZoneCurrentlyPresented {
+            showFloatingPillHandler?()
+        }
+    }
+
+    private func clipboardWorkIsCurrent(_ generation: UUID, changeCount: Int, forceRun: Bool = false) -> Bool {
+        if forceRun {
+            return generation == clipboardGeneration && NSPasteboard.general.changeCount == changeCount
+        }
+        return generation == clipboardGeneration && settings.clipboardMonitoringEnabled
             && NSPasteboard.general.changeCount == changeCount
     }
 
@@ -1362,7 +1898,14 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func processClipboardImage(data: Data, typeIdentifier: String, changeCount: Int, generation: UUID) async {
+    private func processClipboardImage(
+        data: Data,
+        typeIdentifier: String,
+        changeCount: Int,
+        generation: UUID,
+        forceRun: Bool = false,
+        aggressive: Bool = false
+    ) async {
         guard let reservation = usageTracker.reserve(.image, isPro: purchaseManager.isPro) else {
             statusMessage = "今日免费图片额度已用完"
             requestPro(for: .imageQuota)
@@ -1372,7 +1915,18 @@ final class AppModel: ObservableObject {
         defer { usageTracker.complete(reservation, succeeded: succeeded) }
 
         do {
-            let options = settings.clipboardImageOptions
+            var options = settings.clipboardImageOptions
+            if aggressive {
+                options = ImageCompressionOptions(
+                    resizeRetinaTo1x: options.resizeRetinaTo1x,
+                    outputWebP: options.outputWebP,
+                    outputTypeIdentifier: options.outputTypeIdentifier,
+                    maxPixelDimension: options.maxPixelDimension ?? 1920,
+                    jpegQuality: 0.65,
+                    stripMetadata: true,
+                    maximumOutputSizeMB: options.maximumOutputSizeMB ?? 2.0
+                )
+            }
             guard purchaseManager.isPro || (!options.resizeRetinaTo1x && !options.outputWebP) else { return }
             guard !options.outputWebP || ImageCompressor.webPEncodingAvailable else {
                 throw ImageCompressionError.webPUnavailable
@@ -1380,7 +1934,7 @@ final class AppModel: ObservableObject {
             let compressed = try await Task.detached(priority: .utility, operation: {
                 try ImageCompressor.compress(data: data, typeIdentifier: typeIdentifier, options: options)
             }).value
-            guard clipboardWorkIsCurrent(generation, changeCount: changeCount) else { return }
+            guard clipboardWorkIsCurrent(generation, changeCount: changeCount, forceRun: forceRun) else { return }
             guard let result = compressed else {
                 statusMessage = "剪贴板图片已是当前编码下的最小结果"
                 return
@@ -1425,7 +1979,7 @@ final class AppModel: ObservableObject {
             }
             showFloatingPillHandler?()
         } catch {
-            guard clipboardWorkIsCurrent(generation, changeCount: changeCount) else { return }
+            guard clipboardWorkIsCurrent(generation, changeCount: changeCount, forceRun: forceRun) else { return }
             setStatus("剪贴板图片未处理：%@", .error(error))
         }
     }
@@ -1489,6 +2043,7 @@ final class AppModel: ObservableObject {
         maximumVideoSizeMBOverride: Int? = nil,
         maximumImageSizeMBOverride: Double? = nil,
         outputDestinationOverride: CompressionOutputDestination? = nil,
+        customOutputDirectory: URL? = nil,
         suppressPaywall: Bool = false,
         watchRule: FolderWatchRule? = nil,
         shouldStart: () -> Bool = { true },
@@ -1580,22 +2135,46 @@ final class AppModel: ObservableObject {
 
         let selectedOutputDestination = outputDestinationOverride ?? .appDefault
         let scopedOutputFolder = selectedOutputDestination == .appDefault ? outputFolderURL : nil
-        let outputDirectory = selectedOutputDestination.resolveDirectory(
-            configuredOutputFolder: scopedOutputFolder,
-            sourceURL: url
-        )
+        var outputDirectory: URL
+        if let customOutputDirectory {
+            try? FileManager.default.createDirectory(at: customOutputDirectory, withIntermediateDirectories: true)
+            outputDirectory = customOutputDirectory
+        } else {
+            outputDirectory = selectedOutputDestination.resolveDirectory(
+                configuredOutputFolder: scopedOutputFolder,
+                sourceURL: url
+            )
+        }
         let startedOutputAccess = scopedOutputFolder?.startAccessingSecurityScopedResource() ?? false
         defer { if startedOutputAccess { scopedOutputFolder?.stopAccessingSecurityScopedResource() } }
-        if scopedOutputFolder != nil {
-            var isDirectory: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: outputDirectory.path, isDirectory: &isDirectory),
-                  isDirectory.boolValue,
-                  FileManager.default.isWritableFile(atPath: outputDirectory.path) else {
-                requiresOutputFolderAuthorization = true
-                if reportStatus { statusMessage = "无法写入压缩结果文件夹，请重新选择一个有写入权限的位置" }
-                return .rejected
-            }
+        var isDirectory: ObjCBool = false
+        let initialDirWritable = FileManager.default.fileExists(atPath: outputDirectory.path, isDirectory: &isDirectory)
+            && isDirectory.boolValue
+            && FileManager.default.isWritableFile(atPath: outputDirectory.path)
+        if !initialDirWritable,
+           source == .manualDrop,
+           scopedOutputFolder == nil,
+           customOutputDirectory == nil,
+           let staging = dropShelfStagingDirectory {
+            NSLog("[DropZone] Parent directory not writable in sandbox (%@); using staging directory: %@",
+                  outputDirectory.path, staging.path)
+            outputDirectory = staging
         }
+        isDirectory = false
+        guard FileManager.default.fileExists(atPath: outputDirectory.path, isDirectory: &isDirectory),
+              isDirectory.boolValue,
+              FileManager.default.isWritableFile(atPath: outputDirectory.path) else {
+            if scopedOutputFolder != nil {
+                requiresOutputFolderAuthorization = true
+            }
+            if reportStatus {
+                statusMessage = "无法写入压缩结果文件夹，请重新选择一个有写入权限的位置"
+                if source == .manualDrop { showDropZoneNotice(statusMessage) }
+            }
+            NSLog("[DropZone] processFile rejected: outputDirectory not writable (%@)", outputDirectory.path)
+            return .rejected
+        }
+        NSLog("[DropZone] processFile starting file=%@ outputDir=%@", url.lastPathComponent, outputDirectory.path)
         processingCount += 1
         isProcessing = true
         let progressID = UUID()
@@ -1629,7 +2208,11 @@ final class AppModel: ObservableObject {
                     try PDFCompressor.compressFile(at: url, outputDirectory: outputDirectory)
                 }.value
                 guard let compressed else {
-                    if reportStatus { setStatus("%@：没有更小的结果，原件保留", .text(url.lastPathComponent)) }
+                    if reportStatus {
+                        setStatus("%@：没有更小的结果，原件保留", .text(url.lastPathComponent))
+                        if source == .manualDrop { showDropZoneNotice(statusMessage) }
+                    }
+                    if source == .manualDrop { NSLog("[DropZone] processFile PDF unchanged: %@", url.lastPathComponent) }
                     return .unchanged
                 }
                 outputURL = compressed.outputURL
@@ -1641,7 +2224,11 @@ final class AppModel: ObservableObject {
                     return (try SVGCompressor.writeCompressedSVG(compressed, beside: url, in: outputDirectory), compressed)
                 }.value
                 guard let (writtenURL, compressed) = output else {
-                    if reportStatus { setStatus("%@：没有更小的结果，原件保留", .text(url.lastPathComponent)) }
+                    if reportStatus {
+                        setStatus("%@：没有更小的结果，原件保留", .text(url.lastPathComponent))
+                        if source == .manualDrop { showDropZoneNotice(statusMessage) }
+                    }
+                    if source == .manualDrop { NSLog("[DropZone] processFile SVG unchanged: %@", url.lastPathComponent) }
                     return .unchanged
                 }
                 outputURL = writtenURL
@@ -1683,7 +2270,11 @@ final class AppModel: ObservableObject {
                     return (try ImageCompressor.writeCompressedFile(compressed, beside: url, in: outputDirectory), compressed)
                 }.value
                 guard let (writtenURL, compressed) = output else {
-                    if reportStatus { setStatus("%@：没有更小的结果，原件保留", .text(url.lastPathComponent)) }
+                    if reportStatus {
+                        setStatus("%@：没有更小的结果，原件保留", .text(url.lastPathComponent))
+                        if source == .manualDrop { showDropZoneNotice(statusMessage) }
+                    }
+                    if source == .manualDrop { NSLog("[DropZone] processFile Image unchanged: %@", url.lastPathComponent) }
                     return .unchanged
                 }
                 outputURL = writtenURL
@@ -1729,9 +2320,12 @@ final class AppModel: ObservableObject {
             registerGeneratedOutput(outputURL)
             let historyKind: HistoryItem.Kind = isPDF ? .pdfFile : (isImage ? .imageFile : .videoFile)
             let sourceDetails = await MediaTechnicalDetails.read(from: url, kind: historyKind)
-            let outputDetails = await MediaTechnicalDetails.read(from: outputURL, kind: historyKind)
+            let outputDetails = await MediaTechnicalDetails.read(
+                from: outputURL,
+                kind: selectedGIFConversion ? .imageFile : historyKind
+            )
 
-            record(HistoryItem(
+            let recordedItem = HistoryItem(
                 name: url.lastPathComponent,
                 kind: historyKind,
                 originalBytes: originalSize,
@@ -1740,7 +2334,11 @@ final class AppModel: ObservableObject {
                 outputURL: outputURL,
                 sourceDetails: sourceDetails,
                 outputDetails: outputDetails
-            ))
+            )
+            record(recordedItem)
+            if source == .manualDrop {
+                appendToDropShelf(recordedItem)
+            }
             succeeded = true
             if reportStatus {
                 if didConvertImageFormat {
@@ -1769,7 +2367,13 @@ final class AppModel: ObservableObject {
             } else {
                 clearRecognizedText()
             }
-            showFloatingPillHandler?()
+            if !(source == .manualDrop && isDropZoneCurrentlyPresented) {
+                showFloatingPillHandler?()
+            }
+            if source == .manualDrop {
+                NSLog("[DropZone] processFile compressed: %@ (%lld -> %lld bytes) out=%@",
+                      url.lastPathComponent, originalSize, resultSize, outputURL.path)
+            }
             return .compressed(outcome)
         } catch {
             switch error {
@@ -1781,6 +2385,10 @@ final class AppModel: ObservableObject {
             }
             if reportStatus {
                 setStatus("%@：%@", .text(url.lastPathComponent), .error(error))
+                if source == .manualDrop { showDropZoneNotice(statusMessage) }
+            }
+            if source == .manualDrop {
+                NSLog("[DropZone] processFile error for %@: %@", url.lastPathComponent, error.localizedDescription)
             }
             return Self.isTransientFailure(error) ? .retryable : .rejected
         }
@@ -1816,6 +2424,16 @@ final class AppModel: ObservableObject {
 
     private func sendCompressionNotice(_ notice: CompressionNotice) {
         playCompletionFeedback()
+        let savedBytes: Int64
+        switch notice {
+        case .clipboard(_, let originalBytes, let resultBytes, _),
+             .files(_, let originalBytes, let resultBytes, _):
+            savedBytes = max(0, originalBytes - resultBytes)
+        }
+        reviewPromptTracker.recordCompressionAhaMoment(
+            savedBytes: savedBytes,
+            isPaywallPresented: self.paywallRequest != nil
+        )
         guard settings.notificationsEnabled else { return }
         compressionNotificationHandler?(notice)
     }
@@ -1987,7 +2605,7 @@ final class AppModel: ObservableObject {
             settings.disableProFeatures()
             statusMessage = "Pro 权限已结束，高阶规则已关闭"
         }
-        if didStart { restoreFolderWatchers() }
+        if isAutomationActive { restoreFolderWatchers() }
     }
 
     private static func fileSize(at url: URL) -> Int64 {

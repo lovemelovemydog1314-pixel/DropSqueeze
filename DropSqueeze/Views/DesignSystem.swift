@@ -8,6 +8,54 @@ enum DesignTokens {
     static let smoothSpring: Animation = .spring(response: 0.32, dampingFraction: 0.86)
     static let bouncySpring: Animation = .spring(response: 0.36, dampingFraction: 0.72)
 
+    private static func adaptive(dark: NSColor, light: NSColor) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+        })
+    }
+
+    static let cardFill = adaptive(
+        dark: NSColor.white.withAlphaComponent(0.045),
+        light: NSColor.black.withAlphaComponent(0.035)
+    )
+    static let cardElevatedFill = adaptive(
+        dark: NSColor.white.withAlphaComponent(0.065),
+        light: NSColor.black.withAlphaComponent(0.05)
+    )
+    static let cardHoverFill = adaptive(
+        dark: NSColor.white.withAlphaComponent(0.085),
+        light: NSColor.black.withAlphaComponent(0.07)
+    )
+    static let cardBorder = adaptive(
+        dark: NSColor.white.withAlphaComponent(0.09),
+        light: NSColor.black.withAlphaComponent(0.09)
+    )
+    static let cardHoverBorder = adaptive(
+        dark: NSColor.white.withAlphaComponent(0.20),
+        light: NSColor.black.withAlphaComponent(0.18)
+    )
+    static let controlFill = adaptive(
+        dark: NSColor.white.withAlphaComponent(0.07),
+        light: NSColor.black.withAlphaComponent(0.06)
+    )
+    static let controlHoverFill = adaptive(
+        dark: NSColor.white.withAlphaComponent(0.13),
+        light: NSColor.black.withAlphaComponent(0.105)
+    )
+    static let subtleDivider = adaptive(
+        dark: NSColor.white.withAlphaComponent(0.09),
+        light: NSColor.black.withAlphaComponent(0.09)
+    )
+    static let panelTopBorder = adaptive(
+        dark: NSColor.white.withAlphaComponent(0.28),
+        light: NSColor.white.withAlphaComponent(0.75)
+    )
+    static let panelBottomBorder = adaptive(
+        dark: NSColor.white.withAlphaComponent(0.08),
+        light: NSColor.black.withAlphaComponent(0.12)
+    )
+    static let emerald = Color(red: 0.18, green: 0.78, blue: 0.45)
+
     static let specularGradient = LinearGradient(
         colors: [
             Color.white.opacity(0.24),
@@ -18,7 +66,7 @@ enum DesignTokens {
         endPoint: .bottom
     )
 
-    static let subtleBorder = Color.white.opacity(0.12)
+    static let subtleBorder = cardBorder
     static let surfaceBackground = Color(NSColor.controlBackgroundColor).opacity(0.6)
 }
 
@@ -29,10 +77,29 @@ struct TactileButtonStyle: ButtonStyle {
     var cornerRadius: CGFloat = 8
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 0.96 : 1.0)
-            .opacity(configuration.isPressed ? 0.88 : 1.0)
-            .animation(DesignTokens.quickSpring, value: configuration.isPressed)
+        TactileButtonWrapper(isPressed: configuration.isPressed) {
+            configuration.label
+        }
+    }
+}
+
+private struct TactileButtonWrapper<Content: View>: View {
+    let isPressed: Bool
+    @ViewBuilder let content: () -> Content
+    @State private var isHovered = false
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        content()
+            .brightness(isHovered && isEnabled ? 0.05 : 0)
+            .scaleEffect(isPressed && !reduceMotion ? 0.965 : 1.0)
+            .opacity(isPressed ? 0.88 : (isEnabled ? 1.0 : 0.48))
+            .animation(reduceMotion ? nil : DesignTokens.quickSpring, value: isPressed)
+            .animation(reduceMotion ? nil : DesignTokens.quickSpring, value: isHovered)
+            .onHover { hovering in
+                isHovered = hovering
+            }
     }
 }
 
@@ -40,6 +107,379 @@ extension ButtonStyle where Self == TactileButtonStyle {
     static var tactile: TactileButtonStyle { TactileButtonStyle() }
     static func tactile(isProminent: Bool = false, cornerRadius: CGFloat = 8) -> TactileButtonStyle {
         TactileButtonStyle(isProminent: isProminent, cornerRadius: cornerRadius)
+    }
+}
+
+// MARK: - Soft Surface Button Style
+
+enum SoftButtonSize {
+    case mini
+    case small
+    case regular
+
+    var font: Font {
+        switch self {
+        case .mini: return .system(size: 10, weight: .medium)
+        case .small: return .system(size: 11, weight: .medium)
+        case .regular: return .system(size: 12, weight: .semibold)
+        }
+    }
+
+    var horizontalPadding: CGFloat {
+        switch self {
+        case .mini: return 7
+        case .small: return 10
+        case .regular: return 13
+        }
+    }
+
+    var verticalPadding: CGFloat {
+        switch self {
+        case .mini: return 3.5
+        case .small: return 5
+        case .regular: return 6.5
+        }
+    }
+
+    var cornerRadius: CGFloat {
+        switch self {
+        case .mini: return 6
+        case .small: return 7.5
+        case .regular: return 8.5
+        }
+    }
+}
+
+struct SoftSurfaceButtonStyle: ButtonStyle {
+    var prominent: Bool = false
+    var tint: Color = .accentColor
+    var size: SoftButtonSize = .small
+    var fullWidth: Bool = false
+    var destructive: Bool = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        SoftSurfaceButtonWrapper(
+            isPressed: configuration.isPressed,
+            prominent: prominent,
+            tint: tint,
+            size: size,
+            fullWidth: fullWidth,
+            destructive: destructive
+        ) {
+            configuration.label
+        }
+    }
+}
+
+private struct SoftSurfaceButtonWrapper<Content: View>: View {
+    let isPressed: Bool
+    let prominent: Bool
+    let tint: Color
+    let size: SoftButtonSize
+    let fullWidth: Bool
+    let destructive: Bool
+    @ViewBuilder let content: () -> Content
+
+    @State private var isHovered = false
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        content()
+            .font(size.font)
+            .lineLimit(1)
+            .frame(maxWidth: fullWidth ? .infinity : nil)
+            .padding(.horizontal, size.horizontalPadding)
+            .padding(.vertical, size.verticalPadding)
+            .foregroundStyle(foregroundColor)
+            .background {
+                if prominent {
+                    RoundedRectangle(cornerRadius: size.cornerRadius, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [tint, tint.opacity(0.84)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                } else {
+                    RoundedRectangle(cornerRadius: size.cornerRadius, style: .continuous)
+                        .fill(standardFill)
+                }
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: size.cornerRadius, style: .continuous)
+                    .strokeBorder(borderColor, lineWidth: 0.75)
+            }
+            .shadow(
+                color: prominent && isEnabled ? tint.opacity(isHovered ? 0.38 : 0.24) : .clear,
+                radius: isHovered ? 5 : 3,
+                y: 1
+            )
+            .brightness(prominent && isHovered && isEnabled ? 0.06 : 0)
+            .scaleEffect(isPressed ? 0.97 : 1.0)
+            .opacity(isPressed ? 0.90 : (isEnabled ? 1.0 : 0.48))
+            .animation(DesignTokens.quickSpring, value: isPressed)
+            .animation(DesignTokens.quickSpring, value: isHovered)
+            .onHover { hovering in
+                isHovered = hovering
+            }
+    }
+
+    private var foregroundColor: Color {
+        if prominent { return .white }
+        if destructive && isHovered && isEnabled { return .red }
+        return .primary
+    }
+
+    private var standardFill: Color {
+        if destructive && isHovered && isEnabled {
+            return Color.red.opacity(0.14)
+        }
+        return (isHovered && isEnabled) ? DesignTokens.controlHoverFill : DesignTokens.controlFill
+    }
+
+    private var borderColor: Color {
+        if prominent {
+            return Color.white.opacity(0.28)
+        }
+        if destructive && isHovered && isEnabled {
+            return Color.red.opacity(0.32)
+        }
+        return (isHovered && isEnabled) ? DesignTokens.cardHoverBorder : DesignTokens.cardBorder
+    }
+}
+
+extension ButtonStyle where Self == SoftSurfaceButtonStyle {
+    static var softSurface: SoftSurfaceButtonStyle { SoftSurfaceButtonStyle() }
+    static func softSurface(
+        prominent: Bool = false,
+        tint: Color = .accentColor,
+        size: SoftButtonSize = .small,
+        fullWidth: Bool = false,
+        destructive: Bool = false
+    ) -> SoftSurfaceButtonStyle {
+        SoftSurfaceButtonStyle(
+            prominent: prominent,
+            tint: tint,
+            size: size,
+            fullWidth: fullWidth,
+            destructive: destructive
+        )
+    }
+}
+
+// MARK: - Icon Circle Button Style
+
+struct IconCircleButtonStyle: ButtonStyle {
+    var size: CGFloat = 22
+    var destructive: Bool = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        IconCircleButtonWrapper(
+            isPressed: configuration.isPressed,
+            size: size,
+            destructive: destructive
+        ) {
+            configuration.label
+        }
+    }
+}
+
+private struct IconCircleButtonWrapper<Content: View>: View {
+    let isPressed: Bool
+    let size: CGFloat
+    let destructive: Bool
+    @ViewBuilder let content: () -> Content
+
+    @State private var isHovered = false
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        content()
+            .foregroundStyle(destructive && isHovered && isEnabled ? Color.red : Color.secondary)
+            .frame(width: size, height: size)
+            .background(fillColor, in: Circle())
+            .overlay(
+                Circle()
+                    .strokeBorder(
+                        isHovered && isEnabled
+                            ? (destructive ? Color.red.opacity(0.28) : DesignTokens.cardHoverBorder)
+                            : DesignTokens.cardBorder.opacity(0.6),
+                        lineWidth: 0.75
+                    )
+            )
+            .scaleEffect(isPressed ? 0.92 : 1.0)
+            .opacity(isEnabled ? 1.0 : 0.45)
+            .animation(DesignTokens.quickSpring, value: isPressed)
+            .animation(DesignTokens.quickSpring, value: isHovered)
+            .onHover { hovering in
+                isHovered = hovering
+            }
+    }
+
+    private var fillColor: Color {
+        if destructive && isHovered && isEnabled {
+            return Color.red.opacity(0.16)
+        }
+        return (isHovered && isEnabled) ? DesignTokens.controlHoverFill : DesignTokens.controlFill.opacity(0.75)
+    }
+}
+
+extension ButtonStyle where Self == IconCircleButtonStyle {
+    static var iconCircle: IconCircleButtonStyle { IconCircleButtonStyle() }
+    static func iconCircle(size: CGFloat = 22, destructive: Bool = false) -> IconCircleButtonStyle {
+        IconCircleButtonStyle(size: size, destructive: destructive)
+    }
+}
+
+// MARK: - Matched Tab Bar
+
+struct MatchedTabItem: Identifiable {
+    let tag: Int
+    let title: String
+    let icon: String
+
+    var id: Int { tag }
+}
+
+struct MatchedTabBar: View {
+    let items: [MatchedTabItem]
+    @Binding var selection: Int
+    @Namespace private var tabNamespace
+    @State private var hoveredTag: Int?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 3) {
+            ForEach(items) { item in
+                let isSelected = selection == item.tag
+                let isHovered = hoveredTag == item.tag
+                Button {
+                    if reduceMotion {
+                        selection = item.tag
+                    } else {
+                        withAnimation(DesignTokens.quickSpring) {
+                            selection = item.tag
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: item.icon)
+                            .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
+                        Text(item.title)
+                            .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(isSelected ? Color.primary : (isHovered ? Color.primary.opacity(0.85) : Color.secondary))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 5.5)
+                    .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .background {
+                        if isSelected {
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(Color(NSColor.controlBackgroundColor).opacity(0.85))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill(DesignTokens.cardElevatedFill)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .strokeBorder(DesignTokens.panelTopBorder.opacity(0.55), lineWidth: 0.75)
+                                )
+                                .shadow(color: Color.black.opacity(0.14), radius: 2, y: 1)
+                                .matchedGeometryEffect(id: "activeTab", in: tabNamespace)
+                        } else if isHovered {
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(DesignTokens.controlFill.opacity(0.6))
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                .onHover { hovering in
+                    if reduceMotion {
+                        hoveredTag = hovering ? item.tag : (hoveredTag == item.tag ? nil : hoveredTag)
+                    } else {
+                        withAnimation(DesignTokens.quickSpring) {
+                            hoveredTag = hovering ? item.tag : (hoveredTag == item.tag ? nil : hoveredTag)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(3)
+        .background(DesignTokens.cardFill, in: RoundedRectangle(cornerRadius: 9.5, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 9.5, style: .continuous)
+                .strokeBorder(DesignTokens.cardBorder, lineWidth: 0.75)
+        )
+    }
+}
+
+// MARK: - Live Pulse Dot
+
+struct LivePulseDot: View {
+    var size: CGFloat = 7
+    var color: Color = DesignTokens.emerald
+    var isActive: Bool = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pulsing = false
+
+    var body: some View {
+        ZStack {
+            if isActive && !reduceMotion {
+                Circle()
+                    .fill(color.opacity(0.45))
+                    .frame(width: size, height: size)
+                    .scaleEffect(pulsing ? 2.1 : 1.0)
+                    .opacity(pulsing ? 0.0 : 0.65)
+                    .animation(
+                        .easeOut(duration: 1.8).repeatForever(autoreverses: false),
+                        value: pulsing
+                    )
+            }
+            Circle()
+                .fill(color)
+                .frame(width: size, height: size)
+                .shadow(color: color.opacity(0.4), radius: 3)
+        }
+        .frame(width: size * 2, height: size * 2)
+        .onAppear {
+            if isActive && !reduceMotion {
+                pulsing = true
+            }
+        }
+        .onChange(of: isActive) { active in
+            pulsing = active && !reduceMotion
+        }
+    }
+}
+
+// MARK: - Checkerboard Background
+
+struct CheckerboardBackground: View {
+    var tileSize: CGFloat = 10
+
+    var body: some View {
+        Canvas { context, size in
+            let cols = Int(ceil(size.width / tileSize))
+            let rows = Int(ceil(size.height / tileSize))
+            let lightTile = Color.primary.opacity(0.04)
+            let darkTile = Color.primary.opacity(0.085)
+
+            for row in 0..<rows {
+                for col in 0..<cols {
+                    let isEven = (row + col).isMultiple(of: 2)
+                    let rect = CGRect(
+                        x: CGFloat(col) * tileSize,
+                        y: CGFloat(row) * tileSize,
+                        width: tileSize,
+                        height: tileSize
+                    )
+                    context.fill(Path(rect), with: .color(isEven ? lightTile : darkTile))
+                }
+            }
+        }
     }
 }
 
@@ -56,16 +496,16 @@ struct InteractiveCardModifier: ViewModifier {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .fill(
                         isSelected
-                            ? Color.accentColor.opacity(0.12)
-                            : (isHovered ? Color.white.opacity(0.08) : Color.white.opacity(0.03))
+                            ? Color.accentColor.opacity(isHovered ? 0.16 : 0.12)
+                            : (isHovered ? DesignTokens.cardHoverFill : DesignTokens.cardFill)
                     )
             }
             .overlay {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .strokeBorder(
                         isSelected
-                            ? Color.accentColor.opacity(0.4)
-                            : (isHovered ? Color.white.opacity(0.18) : Color.white.opacity(0.06)),
+                            ? Color.accentColor.opacity(isHovered ? 0.55 : 0.4)
+                            : (isHovered ? DesignTokens.cardHoverBorder : DesignTokens.cardBorder),
                         lineWidth: 1
                     )
             }
@@ -97,8 +537,8 @@ struct GlassPanelModifier: ViewModifier {
                     .strokeBorder(
                         LinearGradient(
                             colors: [
-                                Color.white.opacity(isProminent ? 0.32 : 0.20),
-                                Color.white.opacity(isProminent ? 0.12 : 0.06)
+                                DesignTokens.panelTopBorder.opacity(isProminent ? 1.0 : 0.78),
+                                DesignTokens.panelBottomBorder
                             ],
                             startPoint: .top,
                             endPoint: .bottom
@@ -236,6 +676,8 @@ struct MetricCounterCard: View {
             Text(value)
                 .font(.system(size: 16, weight: .bold, design: .rounded))
                 .monospacedDigit()
+                .contentTransition(.numericText())
+                .animation(DesignTokens.smoothSpring, value: value)
                 .foregroundStyle(tintColor)
                 .lineLimit(1)
             if let subtitle {
@@ -250,12 +692,12 @@ struct MetricCounterCard: View {
         .padding(.vertical, 8)
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(isHovered ? Color.white.opacity(0.07) : Color.white.opacity(0.04))
+                .fill(isHovered ? DesignTokens.cardHoverFill : DesignTokens.cardFill)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(
-                    isHovered ? Color.white.opacity(0.16) : Color.white.opacity(0.08),
+                    isHovered ? DesignTokens.cardHoverBorder : DesignTokens.cardBorder,
                     lineWidth: 0.75
                 )
         )

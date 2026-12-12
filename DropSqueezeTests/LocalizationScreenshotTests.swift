@@ -234,8 +234,8 @@ final class LocalizationScreenshotTests: XCTestCase {
 
             // 2. Drop Zone Panel
             let dropZone = DropZoneView(model: model, onClose: {})
-                .frame(width: 350, height: 215)
-            renderAndSave(view: dropZone, size: CGSize(width: 350, height: 215), to: langDir.appendingPathComponent("02_dropzone.png"))
+                .frame(width: 320, height: 174)
+            renderAndSave(view: dropZone, size: CGSize(width: 320, height: 174), to: langDir.appendingPathComponent("02_dropzone.png"))
 
             // 3. Floating Pill HUD
             let pill = FloatingPillView(model: model, onClose: {})

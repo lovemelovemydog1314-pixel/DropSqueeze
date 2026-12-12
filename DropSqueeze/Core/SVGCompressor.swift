@@ -138,6 +138,9 @@ enum SVGDocumentOptimizer {
             if let attributePrefix = prefix(of: attribute.name),
                editorNamespacePrefixes.contains(attributePrefix) { return nil }
             guard numericAttributes.contains(attribute.name) else { return attribute }
+            if attribute.name == "d", attribute.value.contains("a") || attribute.value.contains("A") {
+                return attribute
+            }
             return (attribute.name, trimmingRedundantZeros(in: attribute.value))
         }
 
@@ -464,6 +467,7 @@ enum SVGCompactSerializer {
             switch character {
             case "&": escaped += "&amp;"
             case "<": escaped += "&lt;"
+            case ">": escaped += "&gt;"
             case "\r": escaped += "&#13;"
             default: escaped.append(character)
             }

@@ -193,18 +193,34 @@ enum GIFGenerator {
         let context = CIContext(options: [.useSoftwareRenderer: false])
         var nextFrameTime = 0.0
         var frameCount = 0
+        var pendingFrame: (image: CGImage, time: Double)?
+        let t = source.preferredTransform
+        let ciTransform = CGAffineTransform(a: t.a, b: -t.b, c: -t.c, d: t.d, tx: 0, ty: 0)
+
+        func emit(_ image: CGImage, delay: Double) {
+            let clampedDelay = max(0.02, delay)
+            let frameProperties: [CFString: Any] = [
+                kCGImagePropertyGIFDictionary: [
+                    kCGImagePropertyGIFDelayTime: clampedDelay,
+                    kCGImagePropertyGIFUnclampedDelayTime: clampedDelay
+                ]
+            ]
+            CGImageDestinationAddImage(destination, image, frameProperties as CFDictionary)
+            frameCount += 1
+        }
 
         while let sampleBuffer = output.copyNextSampleBuffer() {
             if cancellation?.isCancelled == true { throw GIFGenerationError.cancelled }
             let presentationTime = CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds - startSeconds
-            guard presentationTime.isFinite else { continue }
+            guard presentationTime.isFinite, presentationTime >= -frameInterval / 2 else { continue }
             if presentationTime > durationSeconds { break }
-            guard presentationTime + frameInterval / 2 >= nextFrameTime else { continue }
+            let clampedTime = max(0.0, presentationTime)
+            guard clampedTime + frameInterval / 2 >= nextFrameTime else { continue }
             guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { continue }
 
-            let didAddFrame = autoreleasepool { () -> Bool in
+            let cgImage: CGImage? = autoreleasepool {
                 let image = CIImage(cvPixelBuffer: pixelBuffer)
-                    .transformed(by: source.preferredTransform)
+                    .transformed(by: ciTransform)
                 let extent = image.extent
                 let normalized = image.transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
                 let longestSide = max(normalized.extent.width, normalized.extent.height)
@@ -212,22 +228,18 @@ enum GIFGenerator {
                 let resized = scale < 1
                     ? normalized.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
                     : normalized
-                guard let cgImage = context.createCGImage(resized, from: resized.extent) else { return false }
-                let frameProperties: [CFString: Any] = [
-                    kCGImagePropertyGIFDictionary: [
-                        kCGImagePropertyGIFDelayTime: frameInterval,
-                        kCGImagePropertyGIFUnclampedDelayTime: frameInterval
-                    ]
-                ]
-                CGImageDestinationAddImage(destination, cgImage, frameProperties as CFDictionary)
-                return true
+                return context.createCGImage(resized, from: resized.extent)
             }
-
-            if didAddFrame {
-                frameCount += 1
-                nextFrameTime += frameInterval
+            guard let cgImage else { continue }
+            if let previous = pendingFrame {
+                emit(previous.image, delay: max(frameInterval, clampedTime - previous.time))
             }
-            if frameCount >= expectedFrameCount { break }
+            pendingFrame = (cgImage, clampedTime)
+            nextFrameTime = max(nextFrameTime + frameInterval, clampedTime + frameInterval)
+            if frameCount + 1 >= expectedFrameCount { break }
+        }
+        if let last = pendingFrame {
+            emit(last.image, delay: max(frameInterval, durationSeconds - last.time))
         }
 
         if cancellation?.isCancelled == true || reader.status == .cancelled { throw GIFGenerationError.cancelled }

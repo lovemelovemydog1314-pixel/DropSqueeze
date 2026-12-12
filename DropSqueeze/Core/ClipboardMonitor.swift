@@ -187,7 +187,7 @@ final class ClipboardMonitor {
         return readPayload(from: pasteboard, changeCount: pasteboard.changeCount)
     }
 
-    private static func readPayload(from pasteboard: NSPasteboard, changeCount: Int) -> ClipboardPayload? {
+    static func readPayload(from pasteboard: NSPasteboard, changeCount: Int) -> ClipboardPayload? {
         guard let items = pasteboard.pasteboardItems, !items.isEmpty else { return nil }
         if items.allSatisfy({ $0.types.contains(.fileURL) }),
            let fileURLs = pasteboard.readObjects(

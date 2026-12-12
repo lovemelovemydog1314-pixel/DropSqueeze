@@ -2,11 +2,54 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+@MainActor
+final class SavingsCardWindowController: NSObject {
+    private let window: NSWindow
+    private let model: AppModel
+
+    init(model: AppModel) {
+        self.model = model
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 440, height: 390),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        self.window = window
+        super.init()
+        window.title = L10n.tr("省流战报与成就")
+        window.isReleasedWhenClosed = false
+        let hostingController = NSHostingController(
+            rootView: SavingsCardView(
+                model: model,
+                hostWindow: window,
+                onClose: { [weak window] in window?.close() }
+            )
+        )
+        hostingController.sizingOptions = [.intrinsicContentSize]
+        window.contentViewController = hostingController
+        window.center()
+    }
+
+    func show() {
+        window.title = L10n.tr("省流战报与成就")
+        if !window.isVisible {
+            window.center()
+        }
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+}
+
 struct SavingsCardView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var l10n = LocalizationManager.shared
     @ObservedObject var model: AppModel
+    weak var hostWindow: NSWindow?
+    var onClose: (() -> Void)?
     @State private var copySuccessNotice = false
+    @State private var isPreviewHovered = false
 
     var body: some View {
         VStack(spacing: 16) {
@@ -20,9 +63,11 @@ struct SavingsCardView: View {
                         .font(.system(size: 16, weight: .bold))
                 }
                 Spacer()
-                Button(L10n.tr("完成")) { dismiss() }
-                    .buttonStyle(.tactile)
-                    .keyboardShortcut(.defaultAction)
+                Button(L10n.tr("完成")) {
+                    if let onClose { onClose() } else { dismiss() }
+                }
+                    .buttonStyle(.softSurface(size: .small))
+                    .keyboardShortcut(.cancelAction)
             }
 
             // Card Graphic Preview
@@ -31,9 +76,28 @@ struct SavingsCardView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [
+                                    Color.white.opacity(isPreviewHovered ? 0.34 : 0.18),
+                                    Color.white.opacity(0.06)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 1
+                        )
                 )
-                .shadow(color: Color.black.opacity(0.35), radius: 16, y: 8)
+                .scaleEffect((isPreviewHovered && !reduceMotion) ? 1.015 : 1.0)
+                .shadow(
+                    color: Color.black.opacity(isPreviewHovered ? 0.42 : 0.32),
+                    radius: isPreviewHovered ? 20 : 14,
+                    y: isPreviewHovered ? 10 : 7
+                )
+                .animation(DesignTokens.smoothSpring, value: isPreviewHovered)
+                .onHover { hovering in
+                    isPreviewHovered = hovering
+                }
 
             // Action Buttons
             HStack(spacing: 12) {
@@ -44,14 +108,14 @@ struct SavingsCardView: View {
                         Image(systemName: copySuccessNotice ? "checkmark" : "doc.on.doc")
                             .font(.system(size: 11, weight: .bold))
                         Text(copySuccessNotice ? L10n.tr("已拷贝到剪贴板✓") : L10n.tr("拷贝战报卡片"))
-                            .font(.system(size: 12, weight: .semibold))
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 7)
-                    .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .foregroundStyle(.white)
                 }
-                .buttonStyle(.tactile)
+                .buttonStyle(.softSurface(
+                    prominent: true,
+                    tint: copySuccessNotice ? DesignTokens.emerald : .accentColor,
+                    size: .regular
+                ))
+                .animation(DesignTokens.quickSpring, value: copySuccessNotice)
 
                 Button {
                     saveCardImage()
@@ -60,18 +124,9 @@ struct SavingsCardView: View {
                         Image(systemName: "square.and.arrow.down")
                             .font(.system(size: 11, weight: .bold))
                         Text(L10n.tr("保存高清图片"))
-                            .font(.system(size: 12, weight: .semibold))
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 7)
-                    .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.15), lineWidth: 1)
-                    )
-                    .foregroundStyle(.primary)
                 }
-                .buttonStyle(.tactile)
+                .buttonStyle(.softSurface(size: .regular))
             }
         }
         .padding(20)
@@ -87,10 +142,17 @@ struct SavingsCardView: View {
     }
 
     private func copyCardImage() {
-        guard let image = renderCardImage() else { return }
+        guard let image = renderCardImage(),
+              let tiffData = image.tiffRepresentation,
+              let bitmap = NSBitmapImageRep(data: tiffData),
+              let pngData = bitmap.representation(using: .png, properties: [:]) else { return }
+        let item = NSPasteboardItem()
+        item.setData(pngData, forType: .png)
+        item.setData(tiffData, forType: .tiff)
+        item.setData(Data([1]), forType: ClipboardMonitor.processedPasteboardType)
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
-        guard pasteboard.writeObjects([image]) else { return }
+        guard pasteboard.writeObjects([item]) else { return }
         withAnimation(DesignTokens.quickSpring) {
             copySuccessNotice = true
         }
@@ -112,12 +174,25 @@ struct SavingsCardView: View {
         panel.allowedContentTypes = [.png]
         panel.canCreateDirectories = true
         panel.nameFieldStringValue = "DropSqueeze-Savings.png"
-        guard panel.runModal() == .OK, let destinationURL = panel.url else { return }
-        do {
-            try pngData.write(to: destinationURL, options: [.atomic])
-            NSWorkspace.shared.activateFileViewerSelecting([destinationURL])
-        } catch {
-            NSAlert(error: error).runModal()
+        let saveFile: (URL) -> Void = { destinationURL in
+            do {
+                try pngData.write(to: destinationURL, options: [.atomic])
+                NSWorkspace.shared.activateFileViewerSelecting([destinationURL])
+            } catch {
+                NSAlert(error: error).runModal()
+            }
+        }
+        if let hostWindow {
+            panel.beginSheetModal(for: hostWindow) { response in
+                guard response == .OK, let destinationURL = panel.url else { return }
+                Task { @MainActor in
+                    saveFile(destinationURL)
+                }
+            }
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+            guard panel.runModal() == .OK, let destinationURL = panel.url else { return }
+            saveFile(destinationURL)
         }
     }
 }
@@ -236,6 +311,17 @@ struct SavingsCardGraphic: View {
                 }
             }
             .padding(20)
+
+            // Subtle specular hairline rim for exported PNG crispness
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.22), Color.white.opacity(0.04)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 0.75
+                )
         }
     }
 

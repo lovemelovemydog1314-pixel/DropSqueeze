@@ -10,10 +10,47 @@ enum ImageComparisonMode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+@MainActor
+final class OutputComparisonWindowController: NSObject {
+    private let window: NSWindow
+
+    override init() {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 840, height: 520),
+            styleMask: [.titled, .closable, .miniaturizable],
+            backing: .buffered,
+            defer: false
+        )
+        self.window = window
+        super.init()
+        window.title = L10n.tr("画质与细节对比")
+        window.isReleasedWhenClosed = false
+        window.center()
+    }
+
+    func show(item: HistoryItem) {
+        window.title = L10n.tr("画质与细节对比")
+        let hostingController = NSHostingController(
+            rootView: OutputComparisonView(
+                item: item,
+                onClose: { [weak window] in window?.close() }
+            )
+        )
+        hostingController.sizingOptions = [.intrinsicContentSize]
+        window.contentViewController = hostingController
+        if !window.isVisible {
+            window.center()
+        }
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+}
+
 struct OutputComparisonView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var l10n = LocalizationManager.shared
     let item: HistoryItem
+    var onClose: (() -> Void)?
 
     @State private var comparisonMode: ImageComparisonMode = .split
     @State private var sourceImage: NSImage?
@@ -64,43 +101,47 @@ struct OutputComparisonView: View {
                     .frame(width: 170)
                 }
 
-                Button(L10n.tr("完成")) { dismiss() }
-                    .buttonStyle(.tactile)
+                Button(L10n.tr("完成")) { closeWindow() }
+                    .buttonStyle(.softSurface(prominent: true, size: .regular))
                     .keyboardShortcut(.defaultAction)
-                    .controlSize(.regular)
             }
             .padding(.bottom, 2)
 
             // Main Comparison Display
-            if isImage && comparisonMode == .split, let sourceImage, let outputImage {
-                SplitImageView(
-                    sourceImage: sourceImage,
-                    outputImage: outputImage,
-                    originalBytes: item.originalBytes,
-                    resultBytes: item.resultBytes,
-                    sourceDetails: item.sourceDetails?.summary,
-                    outputDetails: item.outputDetails?.summary
-                )
-            } else {
-                HStack(spacing: 14) {
-                    comparisonPanel(
-                        title: L10n.tr("压缩前原件"),
-                        size: item.originalBytes,
-                        details: item.sourceDetails?.summary,
-                        image: sourceImage,
-                        player: sourcePlayer,
-                        pdf: sourcePDF
+            Group {
+                if isImage && comparisonMode == .split, let sourceImage, let outputImage {
+                    SplitImageView(
+                        sourceImage: sourceImage,
+                        outputImage: outputImage,
+                        originalBytes: item.originalBytes,
+                        resultBytes: item.resultBytes,
+                        sourceDetails: item.sourceDetails?.summary,
+                        outputDetails: item.outputDetails?.summary
                     )
-                    comparisonPanel(
-                        title: L10n.tr("压缩后结果"),
-                        size: item.resultBytes,
-                        details: item.outputDetails?.summary,
-                        image: outputImage,
-                        player: outputPlayer,
-                        pdf: outputPDF
-                    )
+                    .transition(.opacity)
+                } else {
+                    HStack(spacing: 14) {
+                        comparisonPanel(
+                            title: L10n.tr("压缩前原件"),
+                            size: item.originalBytes,
+                            details: item.sourceDetails?.summary,
+                            image: sourceImage,
+                            player: sourcePlayer,
+                            pdf: sourcePDF
+                        )
+                        comparisonPanel(
+                            title: L10n.tr("压缩后结果"),
+                            size: item.resultBytes,
+                            details: item.outputDetails?.summary,
+                            image: outputImage,
+                            player: outputPlayer,
+                            pdf: outputPDF
+                        )
+                    }
+                    .transition(.opacity)
                 }
             }
+            .animation(DesignTokens.quickSpring, value: comparisonMode)
 
             if isVideo {
                 HStack(spacing: 4) {
@@ -115,8 +156,13 @@ struct OutputComparisonView: View {
         }
         .padding(18)
         .frame(width: 840, height: 520)
+        .onExitCommand { closeWindow() }
         .onAppear(perform: loadPreviews)
         .onDisappear(perform: releaseAccess)
+    }
+
+    private func closeWindow() {
+        if let onClose { onClose() } else { dismiss() }
     }
 
     @ViewBuilder
@@ -150,7 +196,11 @@ struct OutputComparisonView: View {
 
             ZStack {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color.black.opacity(0.2))
+                    .fill(DesignTokens.cardFill)
+
+                if image != nil && player == nil && pdf == nil {
+                    CheckerboardBackground(tileSize: 10)
+                }
 
                 Group {
                     if let player {
@@ -176,7 +226,7 @@ struct OutputComparisonView: View {
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
+                    .strokeBorder(DesignTokens.cardBorder, lineWidth: 1)
             )
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -228,6 +278,9 @@ struct SplitImageView: View {
     let outputDetails: String?
 
     @State private var sliderFraction: CGFloat = 0.5
+    @State private var isDragging = false
+    @State private var isHoveringCanvas = false
+    @State private var cursorPushed = false
 
     var body: some View {
         GeometryReader { proxy in
@@ -236,6 +289,9 @@ struct SplitImageView: View {
             let dividerX = max(10, min(width - 10, width * sliderFraction))
 
             ZStack(alignment: .leading) {
+                CheckerboardBackground(tileSize: 10)
+                    .frame(width: width, height: height)
+
                 // Background layer: Output (compressed image)
                 Image(nsImage: outputImage)
                     .resizable()
@@ -260,16 +316,16 @@ struct SplitImageView: View {
                     .fill(
                         LinearGradient(
                             colors: [
-                                Color.white.opacity(0.1),
-                                Color.white.opacity(0.95),
-                                Color.white.opacity(0.1)
+                                Color.white.opacity(0.15),
+                                isDragging ? Color.accentColor : Color.white.opacity(0.95),
+                                Color.white.opacity(0.15)
                             ],
                             startPoint: .top,
                             endPoint: .bottom
                         )
                     )
-                    .frame(width: 2)
-                    .shadow(color: .black.opacity(0.5), radius: 3)
+                    .frame(width: isDragging ? 2.5 : 2)
+                    .shadow(color: .black.opacity(0.45), radius: 3)
                     .position(x: dividerX, y: height / 2)
 
                 // Draggable handle with glass & specular stroke
@@ -280,19 +336,29 @@ struct SplitImageView: View {
                         Circle()
                             .stroke(
                                 LinearGradient(
-                                    colors: [Color.white.opacity(0.9), Color.white.opacity(0.3)],
+                                    colors: [
+                                        isDragging ? Color.accentColor : Color.white.opacity(0.92),
+                                        isDragging ? Color.accentColor.opacity(0.6) : Color.white.opacity(0.32)
+                                    ],
                                     startPoint: .top,
                                     endPoint: .bottom
                                 ),
-                                lineWidth: 1.5
+                                lineWidth: isDragging ? 2 : 1.5
                             )
                     )
                     .overlay(
                         Image(systemName: "arrow.left.and.right")
                             .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(.primary)
+                            .foregroundStyle(isDragging ? Color.accentColor : Color.primary)
                     )
-                    .shadow(color: .black.opacity(0.4), radius: 6, y: 2)
+                    .scaleEffect(isDragging ? 1.12 : (isHoveringCanvas ? 1.05 : 1.0))
+                    .shadow(
+                        color: isDragging ? Color.accentColor.opacity(0.35) : Color.black.opacity(0.4),
+                        radius: isDragging ? 8 : 6,
+                        y: 2
+                    )
+                    .animation(DesignTokens.quickSpring, value: isDragging)
+                    .animation(DesignTokens.quickSpring, value: isHoveringCanvas)
                     .position(x: dividerX, y: height / 2)
 
                 // Floating Corner Badges
@@ -312,8 +378,10 @@ struct SplitImageView: View {
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.75)
+                                .strokeBorder(DesignTokens.panelTopBorder.opacity(0.75), lineWidth: 0.75)
                         )
+                        .opacity(sliderFraction < 0.20 ? 0.35 : 1.0)
+                        .animation(DesignTokens.quickSpring, value: sliderFraction < 0.20)
                         .padding(12)
 
                         Spacer()
@@ -333,8 +401,10 @@ struct SplitImageView: View {
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.75)
+                                .strokeBorder(DesignTokens.panelTopBorder.opacity(0.75), lineWidth: 0.75)
                         )
+                        .opacity(sliderFraction > 0.80 ? 0.35 : 1.0)
+                        .animation(DesignTokens.quickSpring, value: sliderFraction > 0.80)
                         .padding(12)
                     }
 
@@ -348,29 +418,54 @@ struct SplitImageView: View {
                         .background(.ultraThinMaterial, in: Capsule())
                         .overlay(
                             Capsule()
-                                .strokeBorder(Color.white.opacity(0.15), lineWidth: 0.75)
+                                .strokeBorder(DesignTokens.panelTopBorder.opacity(0.65), lineWidth: 0.75)
                         )
                         .padding(.bottom, 10)
                 }
             }
-            .background(Color.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(DesignTokens.cardFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
+                    .strokeBorder(DesignTokens.cardBorder, lineWidth: 1)
             )
             .contentShape(Rectangle())
+            .onHover { hovering in
+                isHoveringCanvas = hovering
+                if hovering && !cursorPushed {
+                    NSCursor.resizeLeftRight.push()
+                    cursorPushed = true
+                } else if !hovering && cursorPushed {
+                    NSCursor.pop()
+                    cursorPushed = false
+                }
+            }
+            .onDisappear {
+                if cursorPushed {
+                    NSCursor.pop()
+                    cursorPushed = false
+                }
+            }
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
+                        guard width > 0 else { return }
+                        if !isDragging { isDragging = true }
                         let fraction = value.location.x / width
                         sliderFraction = max(0.02, min(0.98, fraction))
                     }
+                    .onEnded { _ in
+                        isDragging = false
+                    }
             )
-            .onTapGesture(count: 2) {
-                withAnimation(DesignTokens.smoothSpring) {
-                    sliderFraction = 0.5
-                }
-            }
+            .simultaneousGesture(
+                TapGesture(count: 2)
+                    .onEnded {
+                        withAnimation(DesignTokens.smoothSpring) {
+                            sliderFraction = 0.5
+                        }
+                    }
+            )
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

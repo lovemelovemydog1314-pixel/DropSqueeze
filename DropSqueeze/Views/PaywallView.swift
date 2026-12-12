@@ -7,32 +7,21 @@ struct PaywallView: View {
     @ObservedObject private var l10n = LocalizationManager.shared
     @ObservedObject var purchaseManager: PurchaseManager
     let onClose: () -> Void
-    @State private var isShowingPrivacy = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var glowPulse = false
+    @State private var isRestoreHovered = false
 
     private var request: PaywallRequest? { model.paywallRequest }
 
     var body: some View {
-        VStack(spacing: 16) {
-            // Top Close Button
-            HStack {
-                Spacer()
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 22, height: 22)
-                        .background(Color.white.opacity(0.06), in: Circle())
-                }
-                .buttonStyle(.plain)
-                .help(L10n.tr("关闭"))
-            }
-
+        VStack(spacing: 14) {
             // Hero Brand Badge
             ZStack {
                 Circle()
-                    .fill(Color.accentColor.opacity(0.18))
-                    .frame(width: 64, height: 64)
-                    .blur(radius: 8)
+                    .fill(Color.accentColor.opacity(glowPulse ? 0.28 : 0.16))
+                    .frame(width: 68, height: 68)
+                    .scaleEffect(glowPulse ? 1.12 : 0.96)
+                    .blur(radius: 10)
 
                 Circle()
                     .fill(
@@ -43,11 +32,21 @@ struct PaywallView: View {
                         )
                     )
                     .frame(width: 48, height: 48)
+                    .overlay(
+                        Circle()
+                            .strokeBorder(Color.white.opacity(0.32), lineWidth: 0.75)
+                    )
                     .shadow(color: Color.accentColor.opacity(0.4), radius: 8, y: 3)
 
                 Image(systemName: purchaseManager.isPro ? "checkmark.seal.fill" : "sparkles")
                     .font(.system(size: 22, weight: .heavy))
                     .foregroundStyle(.white)
+            }
+            .onAppear {
+                guard !reduceMotion else { return }
+                withAnimation(.easeInOut(duration: 2.8).repeatForever(autoreverses: true)) {
+                    glowPulse = true
+                }
             }
 
             // Headline
@@ -75,6 +74,7 @@ struct PaywallView: View {
                     Text(model.formattedSize(request?.weeklySavedBytes ?? model.weeklySavedBytes))
                         .font(.system(size: 13, weight: .heavy, design: .rounded))
                         .monospacedDigit()
+                        .contentTransition(.numericText())
                         .foregroundStyle(Color.accentColor)
                 }
                 .padding(.horizontal, 12)
@@ -82,7 +82,7 @@ struct PaywallView: View {
                 .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(Color.accentColor.opacity(0.2), lineWidth: 0.75)
+                        .strokeBorder(Color.accentColor.opacity(0.22), lineWidth: 0.75)
                 )
 
                 // Feature Highlights
@@ -91,7 +91,7 @@ struct PaywallView: View {
                 // Product Options List
                 productOptions
 
-                if let status = purchaseManager.statusMessage {
+                if !purchaseManager.products.isEmpty, let status = purchaseManager.statusMessage {
                     Text(status)
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
@@ -104,9 +104,15 @@ struct PaywallView: View {
                 } label: {
                     Text(L10n.tr("恢复先前购买"))
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .underline(isRestoreHovered)
+                        .foregroundStyle(isRestoreHovered ? Color.primary : Color.secondary)
                 }
                 .buttonStyle(.tactile)
+                .onHover { hovering in
+                    withAnimation(DesignTokens.quickSpring) {
+                        isRestoreHovered = hovering
+                    }
+                }
                 .disabled(purchaseManager.isPurchasing)
 
                 if purchaseManager.products.contains(where: { $0.type == .autoRenewable }) {
@@ -122,7 +128,7 @@ struct PaywallView: View {
                         Link(L10n.tr("使用条款 (EULA)"), destination: termsURL)
                     }
                     Text("·").foregroundStyle(.tertiary)
-                    Button(L10n.tr("隐私安全声明")) { isShowingPrivacy = true }
+                    Button(L10n.tr("隐私安全声明")) { model.requestPrivacyPolicy() }
                         .buttonStyle(.plain)
                         .foregroundStyle(Color.accentColor)
                 }
@@ -130,18 +136,16 @@ struct PaywallView: View {
             } else {
                 Spacer()
                 Button(L10n.tr("完成")) { onClose() }
-                    .buttonStyle(.tactile)
-                    .controlSize(.regular)
+                    .buttonStyle(.softSurface(prominent: true, size: .regular))
             }
         }
         .padding(22)
-        .frame(width: 440, height: 560)
-        .task {
+        .frame(width: 440)
+        .onExitCommand(perform: onClose)
+        .task(id: model.paywallRequest?.id) {
+            guard model.paywallRequest != nil else { return }
             await purchaseManager.loadProducts()
             await purchaseManager.refreshEntitlements()
-        }
-        .sheet(isPresented: $isShowingPrivacy) {
-            PrivacyPolicyView()
         }
     }
 
@@ -154,6 +158,7 @@ struct PaywallView: View {
             featurePill(title: L10n.tr("端侧 OCR 提取"), icon: "text.viewfinder")
             featurePill(title: L10n.tr("多目录自动监控"), icon: "folder.badge.gearshape")
         }
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func featurePill(title: String, icon: String) -> some View {
@@ -168,12 +173,13 @@ struct PaywallView: View {
                 .multilineTextAlignment(.center)
                 .minimumScaleFactor(0.8)
         }
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.vertical, 6)
-        .background(Color.white.opacity(0.03), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .padding(.horizontal, 3)
+        .background(DesignTokens.cardFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.06), lineWidth: 0.75)
+                .strokeBorder(DesignTokens.cardBorder, lineWidth: 0.75)
         )
     }
 
@@ -187,14 +193,13 @@ struct PaywallView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 12)
         } else if purchaseManager.products.isEmpty {
-            VStack(spacing: 6) {
+            VStack(spacing: 8) {
                 Text(purchaseManager.statusMessage ?? L10n.tr("当前没有可用的 Pro 商品。"))
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                 Button(L10n.tr("重新连接")) { Task { await purchaseManager.retryLoadingProducts() } }
-                    .buttonStyle(.tactile)
-                    .controlSize(.small)
+                    .buttonStyle(.softSurface(prominent: true, size: .regular))
                     .disabled(purchaseManager.isPurchasing)
             }
             .frame(maxWidth: .infinity)
@@ -202,44 +207,13 @@ struct PaywallView: View {
         } else {
             VStack(spacing: 8) {
                 ForEach(purchaseManager.products) { product in
-                    Button {
+                    PaywallProductCard(
+                        product: product,
+                        billingDescription: billingDescription(for: product),
+                        isDisabled: purchaseManager.isPurchasing
+                    ) {
                         Task { await purchaseManager.purchase(product) }
-                    } label: {
-                        HStack(spacing: 10) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
-                                    Text(ProProductID.localizedName(product.id) ?? product.displayName)
-                                        .font(.system(size: 12, weight: .bold))
-                                    if product.type == .nonConsumable {
-                                        StatusBadge(title: L10n.tr("终身买断"), color: .accentColor, isSubtle: true)
-                                    }
-                                }
-                                Text(ProProductID.localizedDescription(product.id) ?? product.description)
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(2)
-                                Text(billingDescription(for: product))
-                                    .font(.system(size: 9.5, weight: .medium))
-                                    .foregroundStyle(.tertiary)
-                            }
-                            Spacer(minLength: 6)
-                            Text(product.displayPrice)
-                                .font(.system(size: 14, weight: .heavy, design: .rounded))
-                                .monospacedDigit()
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                        .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(
-                                    Color.accentColor.opacity(product.type == .nonConsumable ? 0.6 : 0.25),
-                                    lineWidth: 1
-                                )
-                        )
                     }
-                    .buttonStyle(.tactile)
-                    .disabled(purchaseManager.isPurchasing)
                 }
             }
 
@@ -271,6 +245,75 @@ struct PaywallView: View {
     }
 }
 
+private struct PaywallProductCard: View {
+    let product: Product
+    let billingDescription: String
+    let isDisabled: Bool
+    let action: () -> Void
+    @State private var isHovered = false
+
+    private var isLifetime: Bool { product.type == .nonConsumable }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(ProProductID.localizedName(product.id) ?? product.displayName)
+                            .font(.system(size: 12, weight: .bold))
+                        if isLifetime {
+                            StatusBadge(title: L10n.tr("终身买断"), color: .accentColor, isSubtle: false)
+                        }
+                    }
+                    Text(ProProductID.localizedDescription(product.id) ?? product.description)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                    Text(billingDescription)
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(.tertiary)
+                }
+                Spacer(minLength: 6)
+                Text(product.displayPrice)
+                    .font(.system(size: 14, weight: .heavy, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(isLifetime ? Color.accentColor : Color.primary)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(
+                        isLifetime
+                            ? Color.accentColor.opacity(isHovered ? 0.13 : 0.08)
+                            : (isHovered ? DesignTokens.cardHoverFill : DesignTokens.cardFill)
+                    )
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(
+                        isLifetime
+                            ? Color.accentColor.opacity(isHovered ? 0.85 : 0.55)
+                            : (isHovered ? DesignTokens.cardHoverBorder : DesignTokens.cardBorder),
+                        lineWidth: isLifetime ? 1.25 : 1
+                    )
+            }
+            .shadow(
+                color: isLifetime && isHovered ? Color.accentColor.opacity(0.18) : .clear,
+                radius: 6,
+                y: 2
+            )
+        }
+        .buttonStyle(.tactile)
+        .disabled(isDisabled)
+        .onHover { hovering in
+            withAnimation(DesignTokens.quickSpring) {
+                isHovered = hovering
+            }
+        }
+    }
+}
+
 @MainActor
 final class PaywallWindowController: NSObject, NSWindowDelegate {
     private let window: NSWindow
@@ -288,12 +331,14 @@ final class PaywallWindowController: NSObject, NSWindowDelegate {
         super.init()
         window.title = "DropSqueeze Pro"
         window.isReleasedWhenClosed = false
-        window.center()
-        window.contentView = NSHostingView(rootView: PaywallView(
+        let hostingController = NSHostingController(rootView: PaywallView(
             model: model,
             purchaseManager: model.purchaseManager,
             onClose: { [weak self] in self?.window.close() }
         ))
+        hostingController.sizingOptions = [.intrinsicContentSize]
+        window.contentViewController = hostingController
+        window.center()
         window.delegate = self
     }
 

@@ -1194,7 +1194,7 @@ final class VideoTargetSizeTests: XCTestCase {
         """.utf8)
         let result = try XCTUnwrap(SVGCompressor.compress(data: data))
         let minified = String(decoding: result.data, as: UTF8.self)
-        XCTAssertTrue(minified.contains("data-name=\"caption\"> A </div>"), minified)
+        XCTAssertTrue(minified.contains("<div data-name=\"caption\" xmlns=\"http://www.w3.org/1999/xhtml\"> A </div>"), minified)
         XCTAssertTrue(minified.hasSuffix("</svg><?example after-root?>"), minified)
     }
 
@@ -1422,6 +1422,362 @@ final class VideoTargetSizeTests: XCTestCase {
         case cannotAppendFrame
         case cannotFinishWriting
         case cannotCreateAudioBuffer
+    }
+
+    @MainActor
+    func testReviewPromptTriggersOnThirdSpaceSavingAhaMomentOncePerVersion() {
+        let suiteName = "DropSqueezeTests.review-prompt.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        var currentVersion = "0.2.0"
+        var promptCount = 0
+        let tracker = ReviewPromptTracker(
+            defaults: defaults,
+            threshold: 3,
+            delayNanoseconds: 0,
+            currentVersion: { currentVersion },
+            requestReview: { promptCount += 1 }
+        )
+
+        XCTAssertFalse(tracker.recordCompressionAhaMoment(savedBytes: 0, isPaywallPresented: false))
+        XCTAssertEqual(tracker.ahaMomentCount, 0)
+        XCTAssertEqual(promptCount, 0)
+
+        XCTAssertFalse(tracker.recordCompressionAhaMoment(savedBytes: 1024, isPaywallPresented: false))
+        XCTAssertFalse(tracker.recordCompressionAhaMoment(savedBytes: 2048, isPaywallPresented: false))
+        XCTAssertEqual(tracker.ahaMomentCount, 2)
+        XCTAssertEqual(promptCount, 0)
+
+        XCTAssertTrue(tracker.recordCompressionAhaMoment(savedBytes: 4096, isPaywallPresented: false))
+        XCTAssertEqual(tracker.ahaMomentCount, 3)
+        XCTAssertEqual(promptCount, 1)
+        XCTAssertEqual(tracker.lastPromptedVersion, "0.2.0")
+
+        // Subsequent compressions in the same version do not re-prompt.
+        XCTAssertFalse(tracker.recordCompressionAhaMoment(savedBytes: 512, isPaywallPresented: false))
+        XCTAssertEqual(promptCount, 1)
+
+        // A new app version can prompt once again.
+        currentVersion = "0.3.0"
+        XCTAssertTrue(tracker.recordCompressionAhaMoment(savedBytes: 512, isPaywallPresented: false))
+        XCTAssertEqual(promptCount, 2)
+        XCTAssertEqual(tracker.lastPromptedVersion, "0.3.0")
+    }
+
+    @MainActor
+    func testReviewPromptSkipsWhenPaywallIsPresentedAndRetriesNextAhaMoment() {
+        let suiteName = "DropSqueezeTests.review-paywall.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        var promptCount = 0
+        let tracker = ReviewPromptTracker(
+            defaults: defaults,
+            threshold: 3,
+            delayNanoseconds: 0,
+            currentVersion: { "0.2.0" },
+            requestReview: { promptCount += 1 }
+        )
+
+        XCTAssertFalse(tracker.recordCompressionAhaMoment(savedBytes: 100, isPaywallPresented: false))
+        XCTAssertFalse(tracker.recordCompressionAhaMoment(savedBytes: 100, isPaywallPresented: false))
+
+        // Do not interrupt if paywall is currently presented on the 3rd aha moment.
+        XCTAssertFalse(tracker.recordCompressionAhaMoment(savedBytes: 100, isPaywallPresented: true))
+        XCTAssertEqual(promptCount, 0)
+        XCTAssertNil(tracker.lastPromptedVersion)
+
+        // Trigger on the next non-paywall aha moment.
+        XCTAssertTrue(tracker.recordCompressionAhaMoment(savedBytes: 100, isPaywallPresented: false))
+        XCTAssertEqual(promptCount, 1)
+    }
+
+    @MainActor
+    func testReviewPromptDoesNotPersistWhenPaywallOpensDuringDelay() async {
+        let suiteName = "DropSqueezeTests.review-delay.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        var promptCount = 0
+        var paywallOpen = false
+        let tracker = ReviewPromptTracker(
+            defaults: defaults,
+            threshold: 3,
+            delayNanoseconds: 50_000_000,
+            currentVersion: { "0.2.0" },
+            requestReview: { promptCount += 1 }
+        )
+
+        XCTAssertFalse(tracker.recordCompressionAhaMoment(savedBytes: 100, isPaywallPresented: paywallOpen))
+        XCTAssertFalse(tracker.recordCompressionAhaMoment(savedBytes: 100, isPaywallPresented: paywallOpen))
+        XCTAssertTrue(tracker.recordCompressionAhaMoment(savedBytes: 100, isPaywallPresented: paywallOpen))
+
+        // Paywall opens during the 50ms delay before requestReview fires.
+        paywallOpen = true
+        try? await Task.sleep(nanoseconds: 120_000_000)
+
+        XCTAssertEqual(promptCount, 0)
+        XCTAssertNil(tracker.lastPromptedVersion)
+
+        // Closing the paywall allows the next aha moment to trigger the prompt.
+        paywallOpen = false
+        XCTAssertTrue(tracker.recordCompressionAhaMoment(savedBytes: 100, isPaywallPresented: paywallOpen))
+        try? await Task.sleep(nanoseconds: 120_000_000)
+        XCTAssertEqual(promptCount, 1)
+        XCTAssertEqual(tracker.lastPromptedVersion, "0.2.0")
+    }
+
+    @MainActor
+    func testDisableProFeaturesPreservesNonProImageFormats() {
+        let suiteName = "DropSqueezeTests.disable-pro.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let settings = RulesSettings(defaults: defaults)
+        settings.setImageFileOutputFormat(.jpeg)
+        settings.disableProFeatures()
+        XCTAssertEqual(settings.imageFileOutputFormat, .jpeg)
+
+        settings.setImageFileOutputFormat(.webP)
+        settings.disableProFeatures()
+        XCTAssertEqual(settings.imageFileOutputFormat, .original)
+    }
+
+    func testWatchOutputNamePatternMatchesSanitizedAndNestedBraceTemplates() {
+        let spaceTemplate = WatchOutputNamePattern(template: " {name}-min ")
+        XCTAssertTrue(spaceTemplate.matches("photo-min"))
+
+        let slashTemplate = WatchOutputNamePattern(template: "out/{name}")
+        XCTAssertTrue(slashTemplate.matches("outphoto"))
+
+        let nestedTemplate = WatchOutputNamePattern(template: "{draft {name}}-min")
+        XCTAssertTrue(nestedTemplate.matches("{draft photo}-min"))
+    }
+
+    func testSVGMinifierPreservesCompactArcFlagsAndEscapesClosingBrackets() throws {
+        let arcSVG = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">
+          <!-- This comment provides room for lossless compression. -->
+          <path d="M0 0a5 5 0 10.0 5"/>
+        </svg>
+        """
+        let compressedArc = try XCTUnwrap(SVGCompressor.compress(data: Data(arcSVG.utf8)))
+        let arcDoc = try XMLDocument(data: compressedArc.data, options: [.nodeLoadExternalEntitiesNever])
+        let path = try XCTUnwrap(arcDoc.rootElement()?.children?.first as? XMLElement)
+        XCTAssertEqual(path.attribute(forName: "d")?.stringValue, "M0 0a5 5 0 10.0 5")
+
+        let textSVG = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">
+          <!-- This comment provides room for lossless compression. -->
+          <text>a[b[0]]&gt;1</text>
+        </svg>
+        """
+        let compressedText = try XCTUnwrap(SVGCompressor.compress(data: Data(textSVG.utf8)))
+        let textString = try XCTUnwrap(String(data: compressedText.data, encoding: .utf8))
+        XCTAssertTrue(textString.contains("]]&gt;"))
+    }
+
+    func testSidecarPublicationHandlesCaseOnlyRenameWithoutCollisionSuffix() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DropSqueeze-case-rename-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let tempFile = directory.appendingPathComponent("photo-compressed.jpg")
+        try Data("image".utf8).write(to: tempFile)
+
+        let published = try SidecarOutput.publish(tempFile, stem: "Photo", tag: "-Compressed", extension: "jpg")
+        XCTAssertFalse(published.lastPathComponent.contains("-2."))
+    }
+
+    func testGIFGeneratorPreservesPortraitOrientation() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DropSqueeze-gif-portrait-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let inputURL = directory.appendingPathComponent("portrait-src.mp4")
+        let width = 320
+        let height = 180
+        let writer = try AVAssetWriter(outputURL: inputURL, fileType: .mp4)
+        let input = AVAssetWriterInput(
+            mediaType: .video,
+            outputSettings: [
+                AVVideoCodecKey: AVVideoCodecType.h264,
+                AVVideoWidthKey: width,
+                AVVideoHeightKey: height
+            ]
+        )
+        input.expectsMediaDataInRealTime = false
+        // 90 degrees CW: raw left half (x < 160) rotates to the top half of display.
+        input.transform = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: CGFloat(height), ty: 0)
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: input,
+            sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: width,
+                kCVPixelBufferHeightKey as String: height
+            ]
+        )
+        writer.add(input)
+        XCTAssertTrue(writer.startWriting())
+        writer.startSession(atSourceTime: .zero)
+
+        for frame in 0..<15 {
+            while !input.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 2_000_000) }
+            var pb: CVPixelBuffer?
+            CVPixelBufferCreate(
+                kCFAllocatorDefault,
+                width,
+                height,
+                kCVPixelFormatType_32BGRA,
+                [kCVPixelBufferCGImageCompatibilityKey: true, kCVPixelBufferCGBitmapContextCompatibilityKey: true] as CFDictionary,
+                &pb
+            )
+            let pixelBuffer = try XCTUnwrap(pb)
+            CVPixelBufferLockBaseAddress(pixelBuffer, [])
+            if let base = CVPixelBufferGetBaseAddress(pixelBuffer) {
+                let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+                let ptr = base.assumingMemoryBound(to: UInt8.self)
+                for y in 0..<height {
+                    let row = y * bytesPerRow
+                    for x in 0..<width {
+                        let px = row + x * 4
+                        let isLeftHalf = x < width / 2
+                        // BGRA: red on left half, blue on right half.
+                        ptr[px] = isLeftHalf ? 0 : 255
+                        ptr[px + 1] = 0
+                        ptr[px + 2] = isLeftHalf ? 255 : 0
+                        ptr[px + 3] = 255
+                    }
+                }
+            }
+            CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
+            XCTAssertTrue(adaptor.append(pixelBuffer, withPresentationTime: CMTime(value: Int64(frame), timescale: 15)))
+        }
+        input.markAsFinished()
+        let finished = expectation(description: "portrait gif fixture finishes")
+        writer.finishWriting { finished.fulfill() }
+        await fulfillment(of: [finished], timeout: 30)
+
+        let gifURL = try await GIFGenerator.generateGIF(
+            from: inputURL,
+            trimRange: VideoTrimRange(startSeconds: 0, endSeconds: 1.0, assetDurationSeconds: 1.0),
+            framesPerSecond: 10,
+            maximumDimension: 320,
+            outputDirectory: directory
+        )
+        let imageSource = try XCTUnwrap(CGImageSourceCreateWithURL(gifURL as CFURL, nil))
+        let firstFrame = try XCTUnwrap(CGImageSourceCreateImageAtIndex(imageSource, 0, nil))
+        XCTAssertGreaterThan(firstFrame.height, firstFrame.width)
+
+        // Inspect top pixel vs bottom pixel via CGContext to verify 90 CW rotation is not upside down.
+        var rgba = [UInt8](repeating: 0, count: firstFrame.width * firstFrame.height * 4)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let ctx = try XCTUnwrap(CGContext(
+            data: &rgba,
+            width: firstFrame.width,
+            height: firstFrame.height,
+            bitsPerComponent: 8,
+            bytesPerRow: firstFrame.width * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        ctx.draw(firstFrame, in: CGRect(x: 0, y: 0, width: firstFrame.width, height: firstFrame.height))
+        let topIdx = (firstFrame.height / 8) * firstFrame.width * 4 + (firstFrame.width / 2) * 4
+        let botIdx = (firstFrame.height * 7 / 8) * firstFrame.width * 4 + (firstFrame.width / 2) * 4
+        // Top must be red (R > B), bottom must be blue (B > R).
+        XCTAssertGreaterThan(rgba[topIdx], rgba[topIdx + 2])
+        XCTAssertGreaterThan(rgba[botIdx + 2], rgba[botIdx])
+    }
+
+    func testVideoTranscoderHandlesAudioOnlyMP4AndPortraitMuted30FPS() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DropSqueeze-transcode-portrait-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        // 1. Portrait video with includesAudio: false and maximumFrameRate: .fps30 keeps portrait orientation.
+        let portraitURL = directory.appendingPathComponent("portrait-input.mp4")
+        let width = 320
+        let height = 180
+        let writer = try AVAssetWriter(outputURL: portraitURL, fileType: .mp4)
+        let input = AVAssetWriterInput(
+            mediaType: .video,
+            outputSettings: [
+                AVVideoCodecKey: AVVideoCodecType.h264,
+                AVVideoWidthKey: width,
+                AVVideoHeightKey: height
+            ]
+        )
+        input.expectsMediaDataInRealTime = false
+        input.transform = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: CGFloat(height), ty: 0)
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: input,
+            sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: width,
+                kCVPixelBufferHeightKey as String: height
+            ]
+        )
+        writer.add(input)
+        XCTAssertTrue(writer.startWriting())
+        writer.startSession(atSourceTime: .zero)
+        for frame in 0..<20 {
+            while !input.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 2_000_000) }
+            var pb: CVPixelBuffer?
+            CVPixelBufferCreate(
+                kCFAllocatorDefault,
+                width,
+                height,
+                kCVPixelFormatType_32BGRA,
+                nil,
+                &pb
+            )
+            let pixelBuffer = try XCTUnwrap(pb)
+            XCTAssertTrue(adaptor.append(pixelBuffer, withPresentationTime: CMTime(value: Int64(frame), timescale: 30)))
+        }
+        input.markAsFinished()
+        let finished = expectation(description: "portrait transcode fixture finishes")
+        writer.finishWriting { finished.fulfill() }
+        await fulfillment(of: [finished], timeout: 30)
+
+        let portraitOutput = try await VideoTranscoder.transcodeToSmallerMP4(
+            portraitURL,
+            preset: .high1080p,
+            codec: .automatic,
+            bitrateTarget: .automatic,
+            maximumFrameRate: .fps30,
+            includesAudio: false,
+            requiresSmallerOutput: false,
+            outputDirectory: directory
+        )
+        let optionalDetails = await MediaTechnicalDetails.read(from: portraitOutput, kind: .videoFile)
+        let details = try XCTUnwrap(optionalDetails)
+        XCTAssertGreaterThan(try XCTUnwrap(details.height), try XCTUnwrap(details.width))
+
+        // 2. Audio-only .mp4 with maximumFrameRate: .fps30 must not throw NSInvalidArgumentException.
+        let audioM4A = directory.appendingPathComponent("audio.m4a")
+        try makeTestAudio(at: audioM4A, durationSeconds: 1.0)
+        let audioAsset = AVURLAsset(url: audioM4A)
+        let audioMP4 = directory.appendingPathComponent("audio-only.mp4")
+        let audioSession = try XCTUnwrap(AVAssetExportSession(asset: audioAsset, presetName: AVAssetExportPresetPassthrough))
+        audioSession.outputURL = audioMP4
+        audioSession.outputFileType = .mp4
+        await audioSession.export()
+        XCTAssertEqual(audioSession.status, .completed)
+
+        _ = try? await VideoTranscoder.transcodeToSmallerMP4(
+            audioMP4,
+            preset: .standard720p,
+            codec: .automatic,
+            bitrateTarget: .automatic,
+            maximumFrameRate: .fps30,
+            includesAudio: true,
+            requiresSmallerOutput: false,
+            outputDirectory: directory
+        )
     }
 }
 

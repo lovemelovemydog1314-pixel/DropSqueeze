@@ -1,7 +1,29 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
+
+private final class CLIExitCodeBox: @unchecked Sendable {
+    var value: Int32 = 0
+}
 
 @main
+enum DropSqueezeEntryPoint {
+    static func main() {
+        let args = Array(CommandLine.arguments.dropFirst())
+        if let first = args.first, ["compress", "--help", "-h", "--version", "-v"].contains(first) {
+            let semaphore = DispatchSemaphore(value: 0)
+            let box = CLIExitCodeBox()
+            Task.detached {
+                box.value = await DropSqueezeCLI.run(arguments: args)
+                semaphore.signal()
+            }
+            semaphore.wait()
+            exit(box.value)
+        }
+        DropSqueezeApp.main()
+    }
+}
+
 struct DropSqueezeApp: App {
     @NSApplicationDelegateAdaptor(AppCoordinator.self) private var coordinator
 
@@ -20,8 +42,13 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
     let model = AppModel()
     private var dropZonePanel: DropZonePanelController?
     private var paywallWindow: PaywallWindowController?
+    private var videoQuickEditWindow: VideoQuickEditWindowController?
+    private var comparisonWindow: OutputComparisonWindowController?
+    private var savingsCardWindow: SavingsCardWindowController?
+    private var privacyPolicyWindow: PrivacyPolicyWindowController?
     private var compressionNotificationController: CompressionNotificationController?
     private var floatingPillPanel: FloatingPillPanelController?
+    private var hotKeyManager: GlobalHotKeyManager?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -36,7 +63,39 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
         dropZonePanel = DropZonePanelController(model: model)
         floatingPillPanel = FloatingPillPanelController(model: model)
         paywallWindow = PaywallWindowController(model: model)
-        model.showPaywallHandler = { [weak self] in self?.paywallWindow?.show() }
+        model.showPaywallHandler = { [weak self] in
+            self?.dismissMenuBarPopoverIfNeeded()
+            self?.paywallWindow?.show()
+        }
+        videoQuickEditWindow = VideoQuickEditWindowController(model: model)
+        model.showVideoQuickEditHandler = { [weak self] in
+            self?.dismissMenuBarPopoverIfNeeded()
+            self?.videoQuickEditWindow?.show()
+        }
+        comparisonWindow = OutputComparisonWindowController()
+        model.showComparisonHandler = { [weak self] item in
+            self?.dismissMenuBarPopoverIfNeeded()
+            self?.comparisonWindow?.show(item: item)
+        }
+        savingsCardWindow = SavingsCardWindowController(model: model)
+        model.showSavingsCardHandler = { [weak self] in
+            self?.dismissMenuBarPopoverIfNeeded()
+            self?.savingsCardWindow?.show()
+        }
+        privacyPolicyWindow = PrivacyPolicyWindowController()
+        model.showPrivacyPolicyHandler = { [weak self] in
+            self?.dismissMenuBarPopoverIfNeeded()
+            self?.privacyPolicyWindow?.show()
+        }
+        hotKeyManager = GlobalHotKeyManager(
+            onStandardClipboardCompress: { [weak self] in self?.model.compressClipboardNow(aggressive: false) },
+            onAggressiveClipboardCompress: { [weak self] in self?.model.compressClipboardNow(aggressive: true) },
+            onToggleDropZone: { [weak self] in self?.model.toggleDropZone() }
+        )
+        hotKeyManager?.setEnabled(model.settings.globalHotkeysEnabled)
+        model.globalHotkeysChangedHandler = { [weak self] enabled in
+            self?.hotKeyManager?.setEnabled(enabled)
+        }
         model.start()
         if model.isDropZoneVisible {
             dropZonePanel?.show()
@@ -44,7 +103,111 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        hotKeyManager?.stop()
         dropZonePanel?.stop()
         model.stop()
+    }
+
+    private func dismissMenuBarPopoverIfNeeded() {
+        if let keyWindow = NSApp.keyWindow,
+           !keyWindow.styleMask.contains(.titled),
+           !String(describing: type(of: keyWindow)).contains("StatusBar") {
+            keyWindow.orderOut(nil)
+        }
+    }
+}
+
+enum DropSqueezeCLI {
+    static func run(arguments: [String]) async -> Int32 {
+        let command = arguments.first ?? "--help"
+        if command == "--version" || command == "-v" {
+            let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
+            print("DropSqueeze \(version)")
+            return 0
+        }
+        if command == "--help" || command == "-h" || command != "compress" {
+            print("""
+            DropSqueeze CLI
+            Usage:
+              DropSqueeze compress [--max-mb <MB>] [--webp] [--mute] [--keep-metadata] <file1> [file2 ...]
+              DropSqueeze --version | --help
+            """)
+            return command == "compress" ? 1 : 0
+        }
+
+        var maxMB: Double?
+        var useWebP = false
+        var muteVideo = false
+        var stripMetadata = true
+        var files: [String] = []
+        var index = 1
+        while index < arguments.count {
+            let arg = arguments[index]
+            switch arg {
+            case "--max-mb":
+                if index + 1 < arguments.count, let value = Double(arguments[index + 1]) {
+                    maxMB = value
+                    index += 1
+                }
+            case "--webp":
+                useWebP = true
+            case "--mute":
+                muteVideo = true
+            case "--keep-metadata":
+                stripMetadata = false
+            default:
+                if !arg.hasPrefix("-") {
+                    files.append(arg)
+                }
+            }
+            index += 1
+        }
+
+        guard !files.isEmpty else {
+            fputs("Error: no input files provided.\n", stderr)
+            return 1
+        }
+
+        var hadError = false
+        for path in files {
+            let inputURL = URL(fileURLWithPath: path)
+            let ext = inputURL.pathExtension.lowercased()
+            do {
+                if ["mov", "mp4", "m4v"].contains(ext) {
+                    let outputURL = try await VideoTranscoder.transcodeToSmallerMP4(
+                        inputURL,
+                        preset: .standard720p,
+                        codec: .automatic,
+                        bitrateTarget: .automatic,
+                        maximumFrameRate: .original,
+                        includesAudio: !muteVideo,
+                        maximumSizeMB: maxMB.map { Int($0.rounded(.up)) }
+                    )
+                    print("OK \(inputURL.lastPathComponent) -> \(outputURL.path)")
+                } else {
+                    let options = ImageCompressionOptions(
+                        resizeRetinaTo1x: false,
+                        outputWebP: useWebP,
+                        outputTypeIdentifier: nil,
+                        maxPixelDimension: nil,
+                        jpegQuality: 0.86,
+                        stripMetadata: stripMetadata,
+                        maximumOutputSizeMB: maxMB
+                    )
+                    if let result = try ImageCompressor.compressFile(at: inputURL, options: options) {
+                        let outExt = UTType(result.typeIdentifier)?.preferredFilenameExtension ?? ext
+                        let outURL = inputURL.deletingPathExtension().appendingPathExtension("compressed.\(outExt)")
+                        try result.data.write(to: outURL, options: [.atomic])
+                        print("OK \(inputURL.lastPathComponent) (\(result.originalByteCount) -> \(result.data.count) bytes) -> \(outURL.path)")
+                    } else {
+                        print("SKIP \(inputURL.lastPathComponent) (already optimal)")
+                    }
+                }
+            } catch {
+                fputs("ERR \(inputURL.lastPathComponent): \(error.localizedDescription)\n", stderr)
+                hadError = true
+            }
+        }
+        return hadError ? 1 : 0
     }
 }

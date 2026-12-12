@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 import SwiftUI
 
 @MainActor
@@ -6,10 +7,18 @@ final class FloatingPillPanelController {
     private let panel: NSPanel
     private let model: AppModel
     private var dismissTimer: Timer?
+    private var presentationGeneration = 0
+    private var isHovered = false
+    private let autoDismissDelay: TimeInterval = 4.5
+    private let resumeDismissDelay: TimeInterval = 2.0
+
+    deinit {
+        dismissTimer?.invalidate()
+    }
 
     init(model: AppModel) {
         self.model = model
-        let size = NSSize(width: 420, height: 56)
+        let size = NSSize(width: 470, height: 56)
         let panel = NSPanel(
             contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -27,9 +36,15 @@ final class FloatingPillPanelController {
         panel.isMovableByWindowBackground = true
         panel.hidesOnDeactivate = false
 
-        let view = FloatingPillView(model: model) { [weak self] in
-            self?.dismiss()
-        }
+        let view = FloatingPillView(
+            model: model,
+            onClose: { [weak self] in
+                self?.dismiss()
+            },
+            onHoverChanged: { [weak self] hovering in
+                self?.setHovered(hovering)
+            }
+        )
         panel.contentView = NSHostingView(rootView: view)
 
         model.showFloatingPillHandler = { [weak self] in
@@ -38,41 +53,78 @@ final class FloatingPillPanelController {
     }
 
     func show() {
+        presentationGeneration += 1
         dismissTimer?.invalidate()
-        positionPanel()
+        dismissTimer = nil
+
+        guard let target = targetFrame() else { return }
+        var startFrame = target
+        startFrame.origin.y += 12
+        panel.setFrame(startFrame, display: false)
         panel.alphaValue = 0.0
         panel.orderFrontRegardless()
+
         NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.22
+            context.duration = 0.26
+            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+            panel.animator().setFrame(target, display: true)
             panel.animator().alphaValue = 1.0
         }
 
-        // Auto-dismiss after 4.5 seconds
-        dismissTimer = Timer.scheduledTimer(withTimeInterval: 4.5, repeats: false) { [weak self] _ in
+        if !isHovered {
+            scheduleDismissTimer(delay: autoDismissDelay)
+        }
+    }
+
+    func dismiss() {
+        presentationGeneration += 1
+        let generation = presentationGeneration
+        dismissTimer?.invalidate()
+        dismissTimer = nil
+        isHovered = false
+
+        var endFrame = panel.frame
+        endFrame.origin.y += 8
+
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.20
+            context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            panel.animator().setFrame(endFrame, display: true)
+            panel.animator().alphaValue = 0.0
+        } completionHandler: { [weak self] in
+            guard let self, self.presentationGeneration == generation else { return }
+            self.panel.orderOut(nil)
+        }
+    }
+
+    private func setHovered(_ hovering: Bool) {
+        isHovered = hovering
+        if hovering {
+            dismissTimer?.invalidate()
+            dismissTimer = nil
+        } else if panel.isVisible {
+            scheduleDismissTimer(delay: resumeDismissDelay)
+        }
+    }
+
+    private func scheduleDismissTimer(delay: TimeInterval) {
+        dismissTimer?.invalidate()
+        dismissTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.dismiss()
             }
         }
     }
 
-    func dismiss() {
-        dismissTimer?.invalidate()
-        dismissTimer = nil
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.22
-            panel.animator().alphaValue = 0.0
-        } completionHandler: { [weak self] in
-            self?.panel.orderOut(nil)
-        }
-    }
-
-    private func positionPanel() {
-        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
+    private func targetFrame() -> NSRect? {
+        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return nil }
         let frame = screen.visibleFrame
-        panel.setFrameOrigin(NSPoint(
-            x: frame.midX - panel.frame.width / 2,
-            y: frame.maxY - panel.frame.height - 10
-        ))
+        let size = panel.frame.size
+        let origin = NSPoint(
+            x: frame.midX - size.width / 2,
+            y: frame.maxY - size.height - 10
+        )
+        return NSRect(origin: origin, size: size)
     }
 }
 
@@ -80,12 +132,24 @@ struct FloatingPillView: View {
     @ObservedObject var model: AppModel
     @ObservedObject private var l10n = LocalizationManager.shared
     let onClose: () -> Void
+    var onHoverChanged: ((Bool) -> Void)? = nil
     @State private var copiedTextNotice = false
+    @State private var isDragHandleHovered = false
+
+    private var currentOutputURL: URL? {
+        guard let item = model.history.first,
+              item.kind != .clipboardImage,
+              let url = item.resolvedOutputURL else { return nil }
+        let started = url.startAccessingSecurityScopedResource()
+        defer { if started { url.stopAccessingSecurityScopedResource() } }
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
 
     var body: some View {
+        let outputURL = currentOutputURL
         HStack(spacing: 10) {
             // Drag source or status icon
-            if let url = model.latestOutputURL {
+            if let outputURL {
                 ZStack {
                     Circle()
                         .fill(
@@ -96,23 +160,32 @@ struct FloatingPillView: View {
                             )
                         )
                         .frame(width: 28, height: 28)
-                        .shadow(color: Color.accentColor.opacity(0.35), radius: 4, y: 1)
+                        .shadow(
+                            color: Color.accentColor.opacity(isDragHandleHovered ? 0.55 : 0.35),
+                            radius: isDragHandleHovered ? 6 : 4,
+                            y: 1
+                        )
 
                     Image(systemName: "arrow.up.and.down.and.arrow.left.and.right")
                         .font(.system(size: 11, weight: .bold))
                         .foregroundStyle(.white)
                 }
+                .scaleEffect(isDragHandleHovered ? 1.08 : 1.0)
+                .animation(DesignTokens.quickSpring, value: isDragHandleHovered)
                 .contentShape(Circle())
-                .onDrag { NSItemProvider(object: url as NSURL) }
+                .onHover { hovering in
+                    isDragHandleHovered = hovering
+                }
+                .onDrag { NSItemProvider(object: outputURL as NSURL) }
                 .help(L10n.tr("按住直接拖放"))
             } else {
                 ZStack {
                     Circle()
-                        .fill(Color.green.opacity(0.18))
+                        .fill(DesignTokens.emerald.opacity(0.18))
                         .frame(width: 28, height: 28)
                     Image(systemName: "checkmark")
                         .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(Color.green)
+                        .foregroundStyle(DesignTokens.emerald)
                 }
             }
 
@@ -126,6 +199,7 @@ struct FloatingPillView: View {
                         Text("−\(model.formattedSize(item.savedBytes))")
                             .font(.system(size: 10.5, weight: .bold, design: .rounded))
                             .monospacedDigit()
+                            .contentTransition(.numericText())
                             .foregroundStyle(Color.accentColor)
                             .padding(.horizontal, 5.5)
                             .padding(.vertical, 1.5)
@@ -137,7 +211,7 @@ struct FloatingPillView: View {
                     }
                 }
 
-                if let outputURL = model.latestOutputURL {
+                if let outputURL {
                     Text(L10n.tr("直接拖拽放入微信/邮件 · %@", outputURL.lastPathComponent))
                         .font(.system(size: 9.5))
                         .foregroundStyle(.secondary)
@@ -153,6 +227,24 @@ struct FloatingPillView: View {
             }
 
             Spacer(minLength: 4)
+
+            if model.canQuickAdjustLatestOutput {
+                HStack(spacing: 4) {
+                    Button("50%") {
+                        model.downscaleLatestOutput()
+                    }
+                    .buttonStyle(.softSurface(size: .mini))
+                    .help(L10n.tr("将结果分辨率缩小 50%"))
+                    .accessibilityLabel(L10n.tr("将结果分辨率缩小 50%"))
+
+                    Button(L10n.tr("再压")) {
+                        model.recompressLatestOutput()
+                    }
+                    .buttonStyle(.softSurface(size: .mini))
+                    .help(L10n.tr("以更低画质再次压缩"))
+                    .accessibilityLabel(L10n.tr("以更低画质再次压缩"))
+                }
+            }
 
             // OCR button if text was recognized
             if let recognizedText = model.latestRecognizedText, !recognizedText.isEmpty {
@@ -175,14 +267,21 @@ struct FloatingPillView: View {
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
-                    .background(Color.accentColor.opacity(0.18), in: Capsule())
+                    .background(
+                        (copiedTextNotice ? DesignTokens.emerald : Color.accentColor).opacity(0.18),
+                        in: Capsule()
+                    )
                     .overlay(
                         Capsule()
-                            .strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 0.75)
+                            .strokeBorder(
+                                (copiedTextNotice ? DesignTokens.emerald : Color.accentColor).opacity(0.35),
+                                lineWidth: 0.75
+                            )
                     )
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(copiedTextNotice ? DesignTokens.emerald : Color.accentColor)
                 }
                 .buttonStyle(.tactile)
+                .animation(DesignTokens.quickSpring, value: copiedTextNotice)
                 .help(L10n.tr("一键复制截图中识别到的纯文本"))
             }
 
@@ -190,11 +289,10 @@ struct FloatingPillView: View {
             Button(action: onClose) {
                 Image(systemName: "xmark")
                     .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 18, height: 18)
-                    .background(Color.white.opacity(0.06), in: Circle())
             }
-            .buttonStyle(.tactile)
+            .buttonStyle(.iconCircle(size: 20))
+            .help(L10n.tr("关闭"))
+            .accessibilityLabel(L10n.tr("关闭"))
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
@@ -204,12 +302,15 @@ struct FloatingPillView: View {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(
                     LinearGradient(
-                        colors: [Color.white.opacity(0.28), Color.white.opacity(0.08)],
+                        colors: [DesignTokens.panelTopBorder, DesignTokens.panelBottomBorder],
                         startPoint: .top,
                         endPoint: .bottom
                     ),
                     lineWidth: 1
                 )
         )
+        .onHover { hovering in
+            onHoverChanged?(hovering)
+        }
     }
 }

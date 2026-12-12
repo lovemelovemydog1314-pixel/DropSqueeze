@@ -1,4 +1,5 @@
 import CoreServices
+import Darwin
 import Foundation
 
 enum DirectoryWatcherRetryPolicy {
@@ -28,6 +29,8 @@ final class DirectoryWatcher {
         let size: Int64
         let modifiedAt: Date
         let createdAt: Date?
+        let device: Int32?
+        let inode: UInt64?
     }
 
     private struct Delivery {
@@ -67,6 +70,18 @@ final class DirectoryWatcher {
         self.onNewFiles = onNewFiles
     }
 
+    deinit {
+        initialScan?.cancel()
+        debounceWork?.cancel()
+        retryWork?.cancel()
+        deliveryTask?.cancel()
+        if let eventStream {
+            FSEventStreamStop(eventStream)
+            FSEventStreamInvalidate(eventStream)
+            FSEventStreamRelease(eventStream)
+        }
+    }
+
     @discardableResult
     func start() -> Bool {
         guard eventStream == nil else { return true }
@@ -92,14 +107,24 @@ final class DirectoryWatcher {
             FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
             0.75,
             UInt32(kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer | kFSEventStreamCreateFlagWatchRoot | kFSEventStreamCreateFlagUseCFTypes)
-        ) else { return false }
+        ) else {
+            initialScan?.cancel()
+            initialScan = nil
+            return false
+        }
         FSEventStreamSetDispatchQueue(stream, DispatchQueue.main)
         guard FSEventStreamStart(stream) else {
             FSEventStreamInvalidate(stream)
             FSEventStreamRelease(stream)
+            initialScan?.cancel()
+            initialScan = nil
             return false
         }
         eventStream = stream
+        let startGeneration = generation
+        Task { @MainActor [weak self] in
+            await self?.consumeInitialScanIfNeeded(generation: startGeneration)
+        }
         return true
     }
 
@@ -127,14 +152,35 @@ final class DirectoryWatcher {
         self.eventStream = nil
     }
 
-    private static let handleEvent: FSEventStreamCallback = { _, info, _, pathsPointer, _, _ in
+    private static let handleEvent: FSEventStreamCallback = { _, info, numEvents, pathsPointer, flagsPointer, _ in
         guard let info else { return }
         let watcher = Unmanaged<DirectoryWatcher>.fromOpaque(info).takeUnretainedValue()
         let paths = unsafeBitCast(pathsPointer, to: NSArray.self) as? [String] ?? []
+        let flags = Array(UnsafeBufferPointer(start: flagsPointer, count: min(numEvents, paths.count)))
+        let changedFiles = zip(paths, flags).compactMap { path, flag -> String? in
+            (flag & FSEventStreamEventFlags(kFSEventStreamEventFlagItemIsDir)) == 0
+                ? DirectoryWatcher.normalizedPath(path)
+                : nil
+        }
         Task { @MainActor in
-            if watcher.initialScan != nil { watcher.initialChangedPaths.formUnion(paths) }
+            if watcher.initialScan != nil { watcher.initialChangedPaths.formUnion(changedFiles) }
             watcher.scheduleScan()
         }
+    }
+
+    private static func normalizedPath(_ path: String) -> String {
+        URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
+    }
+
+    private func consumeInitialScanIfNeeded(generation currentGeneration: Int) async {
+        guard let initialScan else { return }
+        let baseline = await initialScan.value
+        guard currentGeneration == generation, self.initialScan != nil else { return }
+        knownFiles = baseline.filter { path, _ in
+            !initialChangedPaths.contains(Self.normalizedPath(path))
+        }
+        initialChangedPaths.removeAll()
+        self.initialScan = nil
     }
 
     private func scheduleScan() {
@@ -152,17 +198,8 @@ final class DirectoryWatcher {
         let currentGeneration = generation
         scanVersion += 1
         let version = scanVersion
-        if let initialScan {
-            let baseline = await initialScan.value
-            guard currentGeneration == generation, version == scanVersion else { return }
-            knownFiles = baseline.filter { path, _ in
-                !initialChangedPaths.contains { changed in
-                    path == changed || path.hasPrefix(changed.hasSuffix("/") ? changed : changed + "/")
-                }
-            }
-            initialChangedPaths.removeAll()
-            self.initialScan = nil
-        }
+        await consumeInitialScanIfNeeded(generation: currentGeneration)
+        guard currentGeneration == generation, version == scanVersion else { return }
         let directory = directoryURL
         let scanRule = rule
         let current = await Task.detached(priority: .utility) {
@@ -297,16 +334,35 @@ final class DirectoryWatcher {
                   let size = values.fileSize,
                   rule.accepts(url, size: Int64(size)),
                   let modifiedAt = values.contentModificationDate else { return }
-            candidates[url.path] = FileStamp(size: Int64(size), modifiedAt: modifiedAt, createdAt: values.creationDate)
+            var status = stat()
+            let hasStat = stat(url.path, &status) == 0
+            candidates[url.path] = FileStamp(
+                size: Int64(size),
+                modifiedAt: modifiedAt,
+                createdAt: values.creationDate,
+                device: hasStat ? status.st_dev : nil,
+                inode: hasStat ? status.st_ino : nil
+            )
         }
 
         if rule.includeSubfolders {
+            var isDirectory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: directoryURL.path, isDirectory: &isDirectory),
+                  isDirectory.boolValue,
+                  FileManager.default.isReadableFile(atPath: directoryURL.path) else { return nil }
+            var rootFailed = false
+            let rootPath = directoryURL.standardizedFileURL.path
             guard let enumerator = FileManager.default.enumerator(
                 at: directoryURL,
                 includingPropertiesForKeys: Array(keys),
-                options: [.skipsHiddenFiles, .skipsPackageDescendants]
+                options: [.skipsHiddenFiles, .skipsPackageDescendants],
+                errorHandler: { url, _ in
+                    if url.standardizedFileURL.path == rootPath { rootFailed = true }
+                    return true
+                }
             ) else { return nil }
             for case let url as URL in enumerator { addCandidate(url) }
+            if rootFailed { return nil }
         } else {
             guard let entries = try? FileManager.default.contentsOfDirectory(
                 at: directoryURL,

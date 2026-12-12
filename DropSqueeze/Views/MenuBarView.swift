@@ -6,10 +6,15 @@ import UniformTypeIdentifiers
 struct MenuBarView: View {
     @ObservedObject var model: AppModel
     @ObservedObject private var l10n = LocalizationManager.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selectedTab = 0
-    @State private var selectedComparison: HistoryItem?
-    @State private var isShowingSavingsCard = false
-    @State private var isShowingVideoQuickEdit = false
+
+    private var tabItems: [MatchedTabItem] {
+        [
+            MatchedTabItem(tag: 0, title: L10n.tr("概览"), icon: "square.grid.2x2"),
+            MatchedTabItem(tag: 1, title: L10n.tr("设置"), icon: "gearshape")
+        ]
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -19,36 +24,37 @@ struct MenuBarView: View {
                 .padding(.top, 14)
                 .padding(.bottom, 10)
 
-            // Segmented Tab Picker
-            Picker("", selection: $selectedTab) {
-                Text(L10n.tr("概览")).tag(0)
-                Text(L10n.tr("设置")).tag(1)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .padding(.horizontal, 14)
-            .padding(.bottom, 12)
+            // Matched-Geometry Segmented Tab Bar
+            MatchedTabBar(items: tabItems, selection: $selectedTab)
+                .padding(.horizontal, 14)
+                .padding(.bottom, 10)
 
-            Divider()
-                .opacity(0.4)
+            Rectangle()
+                .fill(DesignTokens.subtleDivider)
+                .frame(height: 0.75)
 
             // Content Area
-            if selectedTab == 0 {
-                overviewContent
-            } else {
-                SettingsView(model: model, settings: model.settings, purchaseManager: model.purchaseManager)
+            Group {
+                if selectedTab == 0 {
+                    overviewContent
+                        .transition(.opacity)
+                } else {
+                    SettingsView(model: model, settings: model.settings, purchaseManager: model.purchaseManager)
+                        .transition(.opacity)
+                }
             }
+            .frame(maxHeight: .infinity)
+            .animation(reduceMotion ? nil : DesignTokens.quickSpring, value: selectedTab)
+
+            Rectangle()
+                .fill(DesignTokens.subtleDivider)
+                .frame(height: 0.75)
+
+            footerSection
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
         }
-        .frame(width: 380, height: 580)
-        .sheet(item: $selectedComparison) { item in
-            OutputComparisonView(item: item)
-        }
-        .sheet(isPresented: $isShowingSavingsCard) {
-            SavingsCardView(model: model)
-        }
-        .sheet(isPresented: $isShowingVideoQuickEdit) {
-            VideoQuickEditView(model: model)
-        }
+        .frame(width: 380, height: 530)
     }
 
     // MARK: - Header Section
@@ -110,11 +116,16 @@ struct MenuBarView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 // Live Status / Ongoing Task Card
-                if model.isProcessing || model.currentFileName != nil {
-                    activeProcessingCard
-                } else {
-                    idleStatusCard
+                Group {
+                    if model.isProcessing || model.currentFileName != nil {
+                        activeProcessingCard
+                            .transition(.opacity.combined(with: .scale(scale: 0.98)))
+                    } else {
+                        idleStatusCard
+                            .transition(.opacity.combined(with: .scale(scale: 0.98)))
+                    }
                 }
+                .animation(reduceMotion ? nil : DesignTokens.smoothSpring, value: model.isProcessing || model.currentFileName != nil)
 
                 // Metric Hero Stats
                 metricDashboard
@@ -130,20 +141,19 @@ struct MenuBarView: View {
                 // Batch Queue (if any)
                 if !model.queueJobs.isEmpty {
                     queueSection
+                        .transition(.opacity.combined(with: .move(edge: .top)))
                 }
 
                 // Recent Compression History
                 if !model.history.isEmpty {
                     recentHistorySection
+                        .transition(.opacity)
                 }
-
-                Spacer(minLength: 4)
-
-                // Footer Quit Bar
-                footerSection
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 12)
+            .padding(.vertical, 10)
+            .animation(reduceMotion ? nil : DesignTokens.smoothSpring, value: model.queueJobs.count)
+            .animation(reduceMotion ? nil : DesignTokens.smoothSpring, value: model.history.first?.id)
         }
     }
 
@@ -162,6 +172,8 @@ struct MenuBarView: View {
                         .font(.system(size: 11, weight: .bold, design: .rounded))
                         .foregroundStyle(Color.accentColor)
                         .monospacedDigit()
+                        .contentTransition(.numericText())
+                        .animation(DesignTokens.quickSpring, value: Int(progress * 100))
                 }
             }
 
@@ -170,30 +182,29 @@ struct MenuBarView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .truncationMode(.middle)
             }
 
             if let progress = model.currentProgress {
                 ProgressView(value: progress)
                     .progressViewStyle(.linear)
                     .tint(.accentColor)
+                    .animation(DesignTokens.quickSpring, value: progress)
             }
         }
         .padding(10)
         .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.accentColor.opacity(0.2), lineWidth: 1)
+                .strokeBorder(Color.accentColor.opacity(0.24), lineWidth: 1)
         )
     }
 
     // MARK: - Idle Status Card
 
     private var idleStatusCard: some View {
-        HStack(spacing: 8) {
-            Circle()
-                .fill(Color(red: 0.22, green: 0.82, blue: 0.46))
-                .frame(width: 7, height: 7)
-                .shadow(color: Color.green.opacity(0.4), radius: 3)
+        HStack(spacing: 6) {
+            LivePulseDot(size: 6.5, color: DesignTokens.emerald, isActive: true)
 
             Text(model.statusMessage)
                 .font(.system(size: 11))
@@ -206,16 +217,15 @@ struct MenuBarView: View {
                 Button(L10n.tr("撤销剪贴板")) {
                     model.undoClipboardCompression()
                 }
-                .buttonStyle(.tactile)
-                .controlSize(.mini)
+                .buttonStyle(.softSurface(tint: .accentColor, size: .mini))
             }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-        .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .background(DesignTokens.cardFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.06), lineWidth: 0.75)
+                .strokeBorder(DesignTokens.cardBorder, lineWidth: 0.75)
         )
     }
 
@@ -227,7 +237,13 @@ struct MenuBarView: View {
                 MetricCounterCard(
                     title: L10n.tr("今日已压缩"),
                     value: model.todayCompressionCount == 1 ? L10n.tr("1 项") : L10n.tr("%d 项", model.todayCompressionCount),
-                    subtitle: model.purchaseManager.isPro ? L10n.tr("无限处理") : L10n.tr("剩余充足"),
+                    subtitle: model.purchaseManager.isPro
+                        ? L10n.tr("无限处理")
+                        : (model.automaticImageCountToday >= AutomaticUsageKind.image.dailyLimit
+                            ? L10n.tr("今日免费图片额度已用完")
+                            : (model.automaticVideoCountToday >= AutomaticUsageKind.video.dailyLimit
+                                ? L10n.tr("今日免费视频额度已用完")
+                                : L10n.tr("剩余充足"))),
                     icon: "arrow.down.circle"
                 )
 
@@ -241,17 +257,32 @@ struct MenuBarView: View {
             }
 
             // Achievement Report Action & Free Quota info
-            HStack {
+            HStack(spacing: 8) {
                 if !model.purchaseManager.isPro {
-                    Text(L10n.tr("自动额度：图 %d/15 · 视 %d/3", model.automaticImageCountToday, model.automaticVideoCountToday))
-                        .font(.system(size: 10))
-                        .foregroundStyle(.tertiary)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(L10n.tr("自动额度：图 %d/15 · 视 %d/3", model.automaticImageCountToday, model.automaticVideoCountToday))
+                            .font(.system(size: 10))
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+
+                        HStack(spacing: 4) {
+                            quotaGauge(
+                                used: model.automaticImageCountToday,
+                                limit: AutomaticUsageKind.image.dailyLimit
+                            )
+                            quotaGauge(
+                                used: model.automaticVideoCountToday,
+                                limit: AutomaticUsageKind.video.dailyLimit
+                            )
+                            .frame(maxWidth: 44)
+                        }
+                    }
                 }
 
-                Spacer()
+                Spacer(minLength: 4)
 
                 Button {
-                    isShowingSavingsCard = true
+                    model.requestSavingsCard()
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "chart.bar.xaxis")
@@ -259,9 +290,13 @@ struct MenuBarView: View {
                         Text(L10n.tr("成就战报"))
                             .font(.system(size: 11, weight: .semibold))
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3.5)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
                     .background(Color.accentColor.opacity(0.12), in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(Color.accentColor.opacity(0.24), lineWidth: 0.75)
+                    )
                     .foregroundStyle(Color.accentColor)
                 }
                 .buttonStyle(.tactile)
@@ -270,17 +305,36 @@ struct MenuBarView: View {
         }
     }
 
+    private func quotaGauge(used: Int, limit: Int) -> some View {
+        let ratio = limit > 0 ? min(1.0, max(0.0, Double(used) / Double(limit))) : 0.0
+        let barColor: Color = ratio >= 0.99 ? .orange : (ratio >= 0.75 ? .yellow : .accentColor)
+        return GeometryReader { proxy in
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(DesignTokens.controlFill)
+                Capsule()
+                    .fill(barColor.opacity(0.85))
+                    .frame(width: max(ratio > 0 ? 4 : 0, proxy.size.width * ratio))
+            }
+        }
+        .frame(height: 3.5)
+        .animation(DesignTokens.smoothSpring, value: used)
+    }
+
     // MARK: - Quick Action Controls
 
     private var quickActionControls: some View {
         HStack(spacing: 8) {
             // DropZone toggle button
             Button {
-                model.toggleDropZone()
+                withAnimation(DesignTokens.quickSpring) {
+                    model.toggleDropZone()
+                }
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: model.isDropZoneVisible ? "eye.slash.fill" : "hand.draw.fill")
                         .font(.system(size: 11))
+                        .foregroundStyle(model.isDropZoneVisible ? Color.accentColor : Color.secondary)
                     Text(model.isDropZoneVisible ? L10n.tr("隐藏压缩舱") : L10n.tr("屏幕边缘压缩舱"))
                         .font(.system(size: 11, weight: .medium))
                         .lineLimit(1)
@@ -289,30 +343,24 @@ struct MenuBarView: View {
                     Circle()
                         .fill(model.isDropZoneVisible ? Color.accentColor : Color.secondary.opacity(0.4))
                         .frame(width: 6, height: 6)
+                        .scaleEffect(model.isDropZoneVisible ? 1.15 : 1.0)
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 7)
                 .frame(maxWidth: .infinity)
-                .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(model.isDropZoneVisible ? Color.accentColor.opacity(0.3) : Color.white.opacity(0.06), lineWidth: 1)
-                )
+                .interactiveCard(cornerRadius: 8, isSelected: model.isDropZoneVisible)
             }
             .buttonStyle(.tactile)
 
             Button {
-                isShowingVideoQuickEdit = true
+                model.requestVideoQuickEdit()
             } label: {
                 Label(L10n.tr("视频轻编辑"), systemImage: "scissors")
                     .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Color.accentColor)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 7)
-                    .background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(Color.accentColor.opacity(0.25), lineWidth: 1)
-                    )
+                    .interactiveCard(cornerRadius: 8, isSelected: true)
             }
             .buttonStyle(.tactile)
             .help(L10n.tr("剪辑片段、导出 GIF 或提取音频"))
@@ -351,8 +399,7 @@ struct MenuBarView: View {
                         .foregroundStyle(.secondary)
                     Spacer()
                     Button(L10n.tr("清空")) { model.clearClipboardCollection() }
-                        .buttonStyle(.link)
-                        .font(.system(size: 9))
+                        .buttonStyle(.softSurface(size: .mini, destructive: true))
                 }
 
                 ScrollView(.horizontal) {
@@ -377,10 +424,10 @@ struct MenuBarView: View {
             }
         }
         .padding(9)
-        .background(Color.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .background(DesignTokens.cardFill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.06), lineWidth: 0.75)
+                .strokeBorder(DesignTokens.cardBorder, lineWidth: 0.75)
         )
     }
 
@@ -390,7 +437,7 @@ struct MenuBarView: View {
         HStack(spacing: 9) {
             ZStack {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(model.isWatchingFolder ? Color.accentColor.opacity(0.14) : Color.white.opacity(0.06))
+                    .fill(model.isWatchingFolder ? Color.accentColor.opacity(0.14) : DesignTokens.controlFill)
                     .frame(width: 26, height: 26)
                 Image(systemName: model.isWatchingFolder ? "folder.badge.gearshape" : "folder")
                     .font(.system(size: 12))
@@ -416,11 +463,11 @@ struct MenuBarView: View {
             Spacer(minLength: 4)
 
             Button(L10n.tr("配置")) {
-                selectedTab = 1
+                withAnimation(DesignTokens.quickSpring) {
+                    selectedTab = 1
+                }
             }
-            .buttonStyle(.tactile)
-            .font(.system(size: 10, weight: .medium))
-            .controlSize(.mini)
+            .buttonStyle(.softSurface(size: .mini))
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
@@ -440,13 +487,10 @@ struct MenuBarView: View {
                     Button(model.isManualQueuePaused ? L10n.tr("继续") : L10n.tr("暂停")) {
                         model.isManualQueuePaused ? model.resumeManualQueue() : model.pauseManualQueue()
                     }
-                    .buttonStyle(.borderless)
-                    .font(.system(size: 10, weight: .medium))
+                    .buttonStyle(.softSurface(size: .mini))
 
                     Button(L10n.tr("停止")) { model.stopManualQueue() }
-                        .buttonStyle(.borderless)
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.red.opacity(0.8))
+                        .buttonStyle(.softSurface(size: .mini, destructive: true))
                 }
             }
 
@@ -462,10 +506,11 @@ struct MenuBarView: View {
                         } else {
                             Image(systemName: job.state == .completed ? "checkmark.circle.fill" : "circle")
                                 .font(.system(size: 10))
-                                .foregroundStyle(job.state == .completed ? Color.green : Color.secondary)
+                                .foregroundStyle(job.state == .completed ? DesignTokens.emerald : Color.secondary)
                         }
                         Text(job.url.lastPathComponent)
                             .lineLimit(1)
+                            .truncationMode(.middle)
                         Spacer(minLength: 4)
                         Text(L10n.tr(job.state.title))
                             .foregroundStyle(.tertiary)
@@ -506,33 +551,37 @@ struct MenuBarView: View {
                             Button {
                                 model.removeQueuedJob(job.id)
                             } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(.secondary)
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 8.5, weight: .bold))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.iconCircle(size: 20, destructive: true))
                             .help(L10n.tr("从队列移除"))
+                            .accessibilityLabel(L10n.tr("从队列移除"))
                         } else if job.state == .skipped || job.state == .cancelled {
                             Button {
                                 model.retryQueueJob(job.id)
                             } label: {
                                 Image(systemName: "arrow.clockwise")
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(.secondary)
+                                    .font(.system(size: 8.5, weight: .semibold))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.iconCircle(size: 20))
                             .help(L10n.tr("重试此文件"))
+                            .accessibilityLabel(L10n.tr("重试此文件"))
                         }
                     }
                     .font(.system(size: 10))
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
-                    .background(Color.white.opacity(0.02), in: RoundedRectangle(cornerRadius: 6))
+                    .background(DesignTokens.cardFill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
             }
         }
         .padding(8)
-        .background(Color.white.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
+        .background(DesignTokens.cardFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(DesignTokens.cardBorder, lineWidth: 0.75)
+        )
     }
 
     // MARK: - Recent History Section
@@ -589,11 +638,12 @@ struct MenuBarView: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1.5)
-                    .background(Color.white.opacity(0.06), in: Capsule())
+                    .background(DesignTokens.controlFill, in: Capsule())
             } else {
                 Text("−\(model.formattedSize(item.savedBytes))")
                     .font(.system(size: 11, weight: .bold, design: .rounded))
                     .monospacedDigit()
+                    .contentTransition(.numericText())
                     .foregroundStyle(Color.accentColor)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 1.5)
@@ -610,7 +660,7 @@ struct MenuBarView: View {
                     Button(L10n.tr("打开压缩结果")) { model.openOutput(for: item) }
                     Button(L10n.tr("在 Finder 中显示")) { model.revealOutput(for: item) }
                     if item.sourcePath != nil {
-                        Button(L10n.tr("对比原件与结果")) { selectedComparison = item }
+                        Button(L10n.tr("对比原件与结果")) { model.requestComparison(for: item) }
                     }
                     if item.kind == .imageFile {
                         Button(L10n.tr("识别并拷贝文字 (OCR)")) {
@@ -621,8 +671,12 @@ struct MenuBarView: View {
                     Image(systemName: "ellipsis")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(.secondary)
-                        .frame(width: 18, height: 18)
-                        .background(Color.white.opacity(0.06), in: Circle())
+                        .frame(width: 20, height: 20)
+                        .background(DesignTokens.controlFill, in: Circle())
+                        .overlay(
+                            Circle()
+                                .strokeBorder(DesignTokens.cardBorder, lineWidth: 0.5)
+                        )
                 }
                 .menuStyle(.borderlessButton)
             }
@@ -640,7 +694,7 @@ struct MenuBarView: View {
                 Circle()
                     .fill(Color.accentColor.opacity(0.8))
                     .frame(width: 4, height: 4)
-                Text("DropSqueeze v\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.0")")
+                Text("DropSqueeze v\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0")")
                     .font(.system(size: 9.5, weight: .medium, design: .rounded))
                     .foregroundStyle(.tertiary)
             }
@@ -656,13 +710,9 @@ struct MenuBarView: View {
                         .font(.system(size: 9, weight: .medium, design: .monospaced))
                         .foregroundStyle(.tertiary)
                 }
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2.5)
-                .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
             }
-            .buttonStyle(.tactile)
+            .buttonStyle(.softSurface(size: .mini))
+            .keyboardShortcut("q", modifiers: .command)
         }
         .padding(.top, 4)
     }
@@ -697,12 +747,12 @@ struct MenuBarView: View {
     }
 }
 
-enum VideoQuickEditAction: String, CaseIterable, Identifiable {
-    case compressClip
-    case gif
-    case audio
+enum VideoQuickEditAction: Int, CaseIterable, Identifiable {
+    case compressClip = 0
+    case gif = 1
+    case audio = 2
 
-    var id: String { rawValue }
+    var id: Int { rawValue }
     @MainActor var title: String {
         switch self {
         case .compressClip: return L10n.tr("压缩所选片段")
@@ -710,10 +760,70 @@ enum VideoQuickEditAction: String, CaseIterable, Identifiable {
         case .audio: return L10n.tr("提取 M4A 音频")
         }
     }
+
+    var systemImage: String {
+        switch self {
+        case .compressClip: return "scissors"
+        case .gif: return "gift"
+        case .audio: return "waveform"
+        }
+    }
+}
+
+@MainActor
+final class VideoQuickEditWindowController: NSObject, NSWindowDelegate {
+    private let window: NSWindow
+    private let model: AppModel
+
+    init(model: AppModel) {
+        self.model = model
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 540, height: 480),
+            styleMask: [.titled, .closable, .miniaturizable],
+            backing: .buffered,
+            defer: false
+        )
+        self.window = window
+        super.init()
+        window.title = L10n.tr("视频轻编辑")
+        window.titlebarAppearsTransparent = false
+        window.isReleasedWhenClosed = false
+        let hostingController = NSHostingController(
+            rootView: VideoQuickEditView(
+                model: model,
+                hostWindow: window,
+                onClose: { [weak window] in window?.close() }
+            )
+        )
+        hostingController.sizingOptions = [.intrinsicContentSize]
+        window.contentViewController = hostingController
+        window.center()
+        window.delegate = self
+    }
+
+    func show() {
+        window.title = L10n.tr("视频轻编辑")
+        if !window.isVisible {
+            window.center()
+        }
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        NotificationCenter.default.post(name: .videoQuickEditWindowWillClose, object: window)
+    }
+}
+
+private extension Notification.Name {
+    static let videoQuickEditWindowWillClose = Notification.Name("DropSqueeze.VideoQuickEditWindowWillClose")
 }
 
 struct VideoQuickEditView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject private var l10n = LocalizationManager.shared
+    weak var hostWindow: NSWindow?
+    var onClose: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
     @State private var sourceURL: URL?
     @State private var sourceAccessActive = false
@@ -732,153 +842,33 @@ struct VideoQuickEditView: View {
     @State private var resultURL: URL?
     @State private var errorMessage: String?
     @State private var cancellation = VideoTranscoderCancellation()
+    @State private var isDropTargeted = false
+    @State private var isDropZoneHovered = false
+
+    private var actionTabItems: [MatchedTabItem] {
+        VideoQuickEditAction.allCases.map {
+            MatchedTabItem(tag: $0.rawValue, title: $0.title, icon: $0.systemImage)
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(L10n.tr("视频轻编辑"))
-                        .font(.system(size: 17, weight: .semibold))
-                    Text(L10n.tr("选择片段后压缩、转 GIF 或提取音频。原视频会完整保留。"))
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button(L10n.tr("完成")) { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-            }
+            headerBar
 
-            if let player {
-                VideoPlayer(player: player)
-                    .frame(height: 250)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            } else {
-                VStack(spacing: 8) {
-                    Image(systemName: "film")
-                        .font(.system(size: 30))
-                        .foregroundStyle(.secondary)
-                    Text(L10n.tr("选择一个视频"))
-                        .font(.system(size: 13, weight: .semibold))
-                    Text(L10n.tr("支持常见的 MOV、MP4 视频文件"))
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                }
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 250)
-                    .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            }
-
-            HStack(spacing: 10) {
-                Button {
-                    chooseVideo()
-                } label: {
-                    Label(sourceURL == nil ? L10n.tr("选择视频") : L10n.tr("更换视频"), systemImage: "folder")
-                }
-                .buttonStyle(.bordered)
-                .disabled(isProcessing)
-
-                if let sourceURL {
-                    Text(sourceURL.lastPathComponent)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                Spacer()
-            }
+            videoStage
+                .animation(DesignTokens.quickSpring, value: isDropTargeted)
+                .onDrop(of: [UTType.fileURL], isTargeted: $isDropTargeted, perform: receiveDroppedVideo)
 
             if durationSeconds >= VideoTrimRange.minimumDuration {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text(L10n.tr("片段范围"))
-                            .font(.system(size: 12, weight: .semibold))
-                        Spacer()
-                        Text(L10n.tr("%@ – %@ · 共 %@", timeLabel(startSeconds), timeLabel(endSeconds), timeLabel(endSeconds - startSeconds)))
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                    }
-                    HStack(spacing: 8) {
-                        Text(L10n.tr("开始")).font(.system(size: 10)).foregroundStyle(.secondary)
-                        Slider(
-                            value: Binding(
-                                get: { startSeconds },
-                                set: { startSeconds = min($0, max(0, endSeconds - VideoTrimRange.minimumDuration)) }
-                            ),
-                            in: 0...max(0, durationSeconds - VideoTrimRange.minimumDuration)
-                        )
-                        Text(timeLabel(startSeconds)).font(.system(size: 10, design: .monospaced)).frame(width: 46, alignment: .trailing)
-                    }
-                    HStack(spacing: 8) {
-                        Text(L10n.tr("结束")).font(.system(size: 10)).foregroundStyle(.secondary)
-                        Slider(
-                            value: Binding(
-                                get: { endSeconds },
-                                set: { endSeconds = max($0, startSeconds + VideoTrimRange.minimumDuration) }
-                            ),
-                            in: min(durationSeconds, startSeconds + VideoTrimRange.minimumDuration)...durationSeconds
-                        )
-                        Text(timeLabel(endSeconds)).font(.system(size: 10, design: .monospaced)).frame(width: 46, alignment: .trailing)
-                    }
-                }
-                .padding(10)
-                .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                trimRangeCard
+                    .transition(.opacity.combined(with: .move(edge: .top)))
             }
 
-            HStack(spacing: 12) {
-                Picker(L10n.tr("处理方式"), selection: $action) {
-                    ForEach(VideoQuickEditAction.allCases) { option in
-                        Text(option.title).tag(option)
-                    }
-                }
-                .labelsHidden()
-                .frame(width: 300)
-
-                if action == .gif {
-                    Picker(L10n.tr("帧率"), selection: $gifFramesPerSecond) {
-                        ForEach([12, 15, 24, 30], id: \.self) { Text("\($0) fps").tag($0) }
-                    }
-                    .labelsHidden()
-                    .frame(width: 100)
-
-                    Picker(L10n.tr("长边"), selection: $gifMaximumDimension) {
-                        ForEach([480, 720, 960, 1280], id: \.self) { Text("\($0) px").tag($0) }
-                    }
-                    .labelsHidden()
-                    .frame(width: 100)
-                }
-            }
-
-            HStack(spacing: 8) {
-                Image(systemName: "folder")
-                    .foregroundStyle(.secondary)
-                Text(outputLocationDescription)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Button(L10n.tr("更改")) { chooseOutputDirectory() }
-                    .buttonStyle(.link)
-                    .font(.system(size: 10))
-                    .disabled(isProcessing)
-            }
+            optionsCard
 
             if isProcessing {
-                HStack(spacing: 8) {
-                    if action == .compressClip {
-                        ProgressView(value: progress)
-                        Text("\(Int(progress * 100))%")
-                            .font(.system(size: 10, design: .monospaced))
-                            .frame(width: 38, alignment: .trailing)
-                    } else {
-                        ProgressView()
-                        Text(L10n.tr("正在导出…"))
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                    }
-                    Button(L10n.tr("取消")) { cancellation.cancel() }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                }
+                processingBanner
+                    .transition(.opacity)
             }
 
             if let errorMessage {
@@ -886,39 +876,27 @@ struct VideoQuickEditView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
+                    .transition(.opacity)
             }
 
             if let resultURL {
-                HStack(spacing: 8) {
-                    Label(L10n.tr("已导出：%@", resultURL.lastPathComponent), systemImage: "checkmark.circle.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.green)
-                        .lineLimit(1)
-                    Spacer()
-                    Button(L10n.tr("打开")) { NSWorkspace.shared.open(resultURL) }
-                    Button(L10n.tr("显示")) { NSWorkspace.shared.activateFileViewerSelecting([resultURL]) }
-                }
+                resultBanner(for: resultURL)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
 
-            HStack {
-                Text(actionDetail)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(2)
-                Spacer()
-                Button {
-                    Task { await processSelection() }
-                } label: {
-                    Label(isProcessing ? L10n.tr("处理中") : action.title, systemImage: action == .audio ? "waveform" : (action == .gif ? "gift" : "scissors"))
-                        .frame(minWidth: 130)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(sourceURL == nil || durationSeconds < VideoTrimRange.minimumDuration || isProcessing)
-                .keyboardShortcut(.defaultAction)
-            }
+            footerBar
         }
         .padding(18)
-        .frame(width: 650, height: 650)
+        .frame(width: 540)
+        .animation(DesignTokens.smoothSpring, value: isProcessing)
+        .animation(DesignTokens.smoothSpring, value: resultURL != nil)
+        .animation(DesignTokens.smoothSpring, value: player != nil)
+        .animation(DesignTokens.smoothSpring, value: durationSeconds >= VideoTrimRange.minimumDuration)
+        .onReceive(NotificationCenter.default.publisher(for: .videoQuickEditWindowWillClose)) { notification in
+            if let closedWindow = notification.object as? NSWindow, closedWindow === hostWindow {
+                player?.pause()
+            }
+        }
         .onDisappear {
             videoLoadTask?.cancel()
             if isProcessing { cancellation.cancel() }
@@ -926,6 +904,393 @@ struct VideoQuickEditView: View {
             if sourceAccessActive { sourceURL?.stopAccessingSecurityScopedResource() }
             if outputDirectoryAccessActive { selectedOutputDirectory?.stopAccessingSecurityScopedResource() }
         }
+    }
+
+    private var headerBar: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [Color.accentColor, Color(red: 0.10, green: 0.44, blue: 0.95)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .frame(width: 34, height: 34)
+                Image(systemName: "scissors")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(L10n.tr("视频轻编辑"))
+                    .font(.system(size: 15, weight: .semibold))
+                Text(L10n.tr("选择片段后压缩、转 GIF 或提取音频。原视频会完整保留。"))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer()
+
+            if sourceURL != nil {
+                Button {
+                    chooseVideo()
+                } label: {
+                    Label(L10n.tr("更换视频"), systemImage: "folder")
+                }
+                .buttonStyle(.softSurface(size: .small))
+                .disabled(isProcessing)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var videoStage: some View {
+        if let player {
+            VStack(spacing: 8) {
+                VideoPlayer(player: player)
+                    .frame(height: 240)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(isDropTargeted ? Color.accentColor : DesignTokens.cardBorder, lineWidth: isDropTargeted ? 2 : 0.75)
+                    )
+
+                if let sourceURL {
+                    HStack(spacing: 8) {
+                        Image(systemName: "film")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(Color.accentColor)
+                        Text(sourceURL.lastPathComponent)
+                            .font(.system(size: 11, weight: .medium))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer()
+                        if durationSeconds > 0 {
+                            Text(timeLabel(durationSeconds))
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(DesignTokens.cardFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(DesignTokens.cardBorder, lineWidth: 0.75)
+                    )
+                }
+            }
+        } else {
+            Button {
+                chooseVideo()
+            } label: {
+                VStack(spacing: 10) {
+                    ZStack {
+                        Circle()
+                            .fill(isDropTargeted || isDropZoneHovered ? Color.accentColor.opacity(0.16) : DesignTokens.controlFill)
+                            .frame(width: 52, height: 52)
+                        Image(systemName: isDropTargeted ? "arrow.down.circle.fill" : "film")
+                            .font(.system(size: 22, weight: .semibold))
+                            .foregroundStyle(isDropTargeted || isDropZoneHovered ? Color.accentColor : Color.secondary)
+                    }
+                    .scaleEffect(isDropTargeted ? 1.08 : 1.0)
+
+                    VStack(spacing: 4) {
+                        Text(L10n.tr("选择一个视频"))
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(isDropTargeted ? Color.accentColor : Color.primary)
+                        Text(L10n.tr("支持常见的 MOV、MP4 视频文件"))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: 200)
+                .background(
+                    isDropTargeted
+                        ? Color.accentColor.opacity(0.08)
+                        : (isDropZoneHovered ? DesignTokens.cardHoverFill : DesignTokens.cardFill),
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(
+                            isDropTargeted || isDropZoneHovered ? Color.accentColor.opacity(isDropTargeted ? 1 : 0.45) : DesignTokens.cardBorder,
+                            style: StrokeStyle(lineWidth: isDropTargeted ? 1.75 : 1, dash: [6, 4])
+                        )
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .onHover { hovering in
+                withAnimation(DesignTokens.quickSpring) {
+                    isDropZoneHovered = hovering
+                }
+            }
+        }
+    }
+
+    private var trimRangeCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(L10n.tr("片段范围"))
+                    .font(.system(size: 12, weight: .semibold))
+                Spacer()
+                Text(L10n.tr("%@ – %@ · 共 %@", timeLabel(startSeconds), timeLabel(endSeconds), timeLabel(endSeconds - startSeconds)))
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+
+            trimRangeTimelineBar
+
+            HStack(spacing: 8) {
+                Text(L10n.tr("开始"))
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 30, alignment: .leading)
+                Slider(
+                    value: Binding(
+                        get: { startSeconds },
+                        set: { newValue in
+                            let clamped = min(newValue, max(0, endSeconds - VideoTrimRange.minimumDuration))
+                            startSeconds = clamped
+                            scrubPlayer(to: clamped)
+                        }
+                    ),
+                    in: 0...max(0, durationSeconds - VideoTrimRange.minimumDuration)
+                )
+                Text(timeLabel(startSeconds))
+                    .font(.system(size: 10, design: .monospaced))
+                    .frame(width: 56, alignment: .trailing)
+            }
+            HStack(spacing: 8) {
+                Text(L10n.tr("结束"))
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 30, alignment: .leading)
+                Slider(
+                    value: Binding(
+                        get: { endSeconds },
+                        set: { newValue in
+                            let clamped = max(newValue, startSeconds + VideoTrimRange.minimumDuration)
+                            endSeconds = clamped
+                            scrubPlayer(to: clamped)
+                        }
+                    ),
+                    in: min(durationSeconds, startSeconds + VideoTrimRange.minimumDuration)...durationSeconds
+                )
+                Text(timeLabel(endSeconds))
+                    .font(.system(size: 10, design: .monospaced))
+                    .frame(width: 56, alignment: .trailing)
+            }
+        }
+        .padding(12)
+        .background(DesignTokens.cardFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(DesignTokens.cardBorder, lineWidth: 0.75)
+        )
+    }
+
+    private var optionsCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            MatchedTabBar(
+                items: actionTabItems,
+                selection: Binding(
+                    get: { action.rawValue },
+                    set: { rawValue in
+                        if let next = VideoQuickEditAction(rawValue: rawValue) {
+                            action = next
+                        }
+                    }
+                )
+            )
+            .disabled(isProcessing)
+
+            if action == .gif {
+                HStack(spacing: 12) {
+                    HStack(spacing: 6) {
+                        Text(L10n.tr("帧率"))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                        Picker(L10n.tr("帧率"), selection: $gifFramesPerSecond) {
+                            ForEach([12, 15, 24, 30], id: \.self) { Text("\($0) fps").tag($0) }
+                        }
+                        .labelsHidden()
+                        .frame(width: 84)
+                    }
+
+                    HStack(spacing: 6) {
+                        Text(L10n.tr("长边"))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                        Picker(L10n.tr("长边"), selection: $gifMaximumDimension) {
+                            ForEach([480, 720, 960, 1280], id: \.self) { Text("\($0) px").tag($0) }
+                        }
+                        .labelsHidden()
+                        .frame(width: 88)
+                    }
+                    Spacer()
+                }
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+
+            Rectangle()
+                .fill(DesignTokens.subtleDivider)
+                .frame(height: 0.75)
+
+            HStack(spacing: 8) {
+                Image(systemName: "folder")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                Text(outputLocationDescription)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer()
+                Button(L10n.tr("更改")) { chooseOutputDirectory() }
+                    .buttonStyle(.softSurface(size: .mini))
+                    .disabled(isProcessing)
+            }
+        }
+        .padding(12)
+        .background(DesignTokens.cardFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(DesignTokens.cardBorder, lineWidth: 0.75)
+        )
+        .animation(DesignTokens.quickSpring, value: action)
+    }
+
+    private var processingBanner: some View {
+        HStack(spacing: 8) {
+            if action == .compressClip {
+                ProgressView(value: progress)
+                    .animation(DesignTokens.quickSpring, value: progress)
+                Text("\(Int(progress * 100))%")
+                    .font(.system(size: 10, design: .monospaced))
+                    .contentTransition(.numericText())
+                    .frame(width: 38, alignment: .trailing)
+            } else {
+                ProgressView()
+                    .controlSize(.small)
+                Text(L10n.tr("正在导出…"))
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                Spacer()
+            }
+            Button(L10n.tr("取消")) { cancellation.cancel() }
+                .buttonStyle(.softSurface(size: .mini, destructive: true))
+        }
+    }
+
+    private func resultBanner(for resultURL: URL) -> some View {
+        HStack(spacing: 8) {
+            Label(L10n.tr("已导出：%@", resultURL.lastPathComponent), systemImage: "checkmark.circle.fill")
+                .font(.system(size: 11))
+                .foregroundStyle(DesignTokens.emerald)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer()
+            Button(L10n.tr("打开")) { withResultAccess { _ = NSWorkspace.shared.open($0) } }
+                .buttonStyle(.softSurface(size: .mini))
+            Button(L10n.tr("显示")) { withResultAccess { NSWorkspace.shared.activateFileViewerSelecting([$0]) } }
+                .buttonStyle(.softSurface(size: .mini))
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(DesignTokens.emerald.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(DesignTokens.emerald.opacity(0.24), lineWidth: 0.75)
+        )
+    }
+
+    private var footerBar: some View {
+        HStack(spacing: 12) {
+            Text(actionDetail)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.tertiary)
+                .lineLimit(2)
+            Spacer()
+            Button(L10n.tr("完成")) { closeWindow() }
+                .buttonStyle(.softSurface(size: .regular))
+                .keyboardShortcut(.cancelAction)
+
+            Button {
+                Task { await processSelection() }
+            } label: {
+                Label(isProcessing ? L10n.tr("处理中") : action.title, systemImage: action.systemImage)
+                    .frame(minWidth: 120)
+            }
+            .buttonStyle(.softSurface(prominent: true, size: .regular))
+            .disabled(sourceURL == nil || durationSeconds < VideoTrimRange.minimumDuration || isProcessing)
+            .keyboardShortcut(.defaultAction)
+        }
+    }
+
+    private func closeWindow() {
+        if let onClose {
+            onClose()
+        } else {
+            dismiss()
+        }
+    }
+
+    private var trimRangeTimelineBar: some View {
+        let safeDuration = max(durationSeconds, 0.01)
+        let startFraction = max(0, min(1, startSeconds / safeDuration))
+        let endFraction = max(startFraction, min(1, endSeconds / safeDuration))
+
+        return GeometryReader { proxy in
+            let width = proxy.size.width
+            let startX = width * startFraction
+            let spanWidth = max(6, width * (endFraction - startFraction))
+
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(DesignTokens.controlFill)
+                    .frame(height: 6)
+
+                Capsule()
+                    .fill(
+                        LinearGradient(
+                            colors: [Color.accentColor, Color.accentColor.opacity(0.75)],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                    )
+                    .frame(width: spanWidth, height: 6)
+                    .offset(x: startX)
+
+                Circle()
+                    .fill(.white)
+                    .frame(width: 8, height: 8)
+                    .shadow(color: Color.black.opacity(0.25), radius: 1.5, y: 0.5)
+                    .offset(x: max(0, min(width - 8, startX - 2)))
+
+                Circle()
+                    .fill(.white)
+                    .frame(width: 8, height: 8)
+                    .shadow(color: Color.black.opacity(0.25), radius: 1.5, y: 0.5)
+                    .offset(x: max(0, min(width - 8, startX + spanWidth - 6)))
+            }
+            .frame(height: 10)
+        }
+        .frame(height: 10)
+    }
+
+    private func scrubPlayer(to seconds: Double) {
+        guard let player else { return }
+        if player.rate != 0 {
+            player.pause()
+        }
+        let target = CMTime(seconds: seconds, preferredTimescale: 600)
+        player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
     private var outputLocationDescription: String {
@@ -949,8 +1314,46 @@ struct VideoQuickEditView: View {
         panel.prompt = L10n.tr("选择视频")
         panel.allowedContentTypes = [.movie]
         panel.allowsMultipleSelection = false
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        if let hostWindow {
+            panel.beginSheetModal(for: hostWindow) { response in
+                guard response == .OK, let url = panel.url else { return }
+                Task { @MainActor in
+                    self.loadVideo(from: url)
+                }
+            }
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+            guard panel.runModal() == .OK, let url = panel.url else { return }
+            loadVideo(from: url)
+        }
+    }
 
+    private func receiveDroppedVideo(_ providers: [NSItemProvider]) -> Bool {
+        guard !isProcessing,
+              let provider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }) else {
+            return false
+        }
+        provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+            let url: URL?
+            if let u = item as? URL { url = u }
+            else if let u = item as? NSURL { url = u as URL }
+            else if let data = item as? Data {
+                url = URL(dataRepresentation: data, relativeTo: nil)
+                    ?? String(data: data, encoding: .utf8).flatMap { URL(string: $0) }
+            } else if let text = item as? String {
+                url = URL(string: text)
+            } else {
+                url = nil
+            }
+            guard let url else { return }
+            DispatchQueue.main.async {
+                self.loadVideo(from: url)
+            }
+        }
+        return true
+    }
+
+    private func loadVideo(from url: URL) {
         videoLoadTask?.cancel()
         player?.pause()
         player = nil
@@ -995,15 +1398,42 @@ struct VideoQuickEditView: View {
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
         panel.directoryURL = selectedOutputDirectory ?? model.outputFolderURL
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        if outputDirectoryAccessActive { selectedOutputDirectory?.stopAccessingSecurityScopedResource() }
-        selectedOutputDirectory = url
-        outputDirectoryAccessActive = url.startAccessingSecurityScopedResource()
+        let applySelection: (URL) -> Void = { url in
+            if outputDirectoryAccessActive { selectedOutputDirectory?.stopAccessingSecurityScopedResource() }
+            selectedOutputDirectory = url
+            outputDirectoryAccessActive = url.startAccessingSecurityScopedResource()
+        }
+        if let hostWindow {
+            panel.beginSheetModal(for: hostWindow) { response in
+                guard response == .OK, let url = panel.url else { return }
+                Task { @MainActor in
+                    applySelection(url)
+                }
+            }
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+            guard panel.runModal() == .OK, let url = panel.url else { return }
+            applySelection(url)
+        }
+    }
+
+    private func withResultAccess(_ perform: (URL) -> Void) {
+        guard let resultURL else { return }
+        let scopeURL = selectedOutputDirectory ?? model.outputFolderURL ?? resultURL
+        let started = scopeURL.startAccessingSecurityScopedResource()
+        defer { if started { scopeURL.stopAccessingSecurityScopedResource() } }
+        perform(resultURL)
     }
 
     @MainActor
     private func processSelection() async {
         guard !isProcessing, let sourceURL else { return }
+        if selectedOutputDirectory == nil,
+           model.outputFolderURL == nil,
+           !FileManager.default.isWritableFile(atPath: sourceURL.deletingLastPathComponent().path) {
+            chooseOutputDirectory()
+            guard selectedOutputDirectory != nil else { return }
+        }
         isProcessing = true
         progress = 0
         resultURL = nil
@@ -1091,6 +1521,8 @@ private struct ClipboardCollectionItemCard: View {
     let item: ClipboardCollectionItem
     let onCopy: () -> Void
     let onRemove: () -> Void
+    @State private var justCopied = false
+    @State private var isHovered = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -1103,12 +1535,12 @@ private struct ClipboardCollectionItemCard: View {
                     .lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Button(action: onRemove) {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                    Image(systemName: "xmark")
+                        .font(.system(size: 8, weight: .bold))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.iconCircle(size: 20, destructive: true))
                 .help(L10n.tr("从收集栏移除"))
+                .accessibilityLabel(L10n.tr("从收集栏移除"))
             }
 
             Text("\(item.detail) · \(item.createdAt.formatted(.dateTime.hour().minute().locale(Locale(identifier: l10n.currentLanguage.rawValue))))")
@@ -1118,21 +1550,44 @@ private struct ClipboardCollectionItemCard: View {
 
             Spacer(minLength: 0)
 
-            Button(action: onCopy) {
-                Label(L10n.tr("放回剪贴板"), systemImage: "doc.on.clipboard")
-                    .font(.system(size: 9, weight: .medium))
-                    .frame(maxWidth: .infinity)
+            Button {
+                onCopy()
+                withAnimation(DesignTokens.quickSpring) {
+                    justCopied = true
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                    withAnimation(DesignTokens.quickSpring) {
+                        justCopied = false
+                    }
+                }
+            } label: {
+                Label(
+                    justCopied ? L10n.tr("已拷贝") : L10n.tr("放回剪贴板"),
+                    systemImage: justCopied ? "checkmark" : "doc.on.clipboard"
+                )
+                .font(.system(size: 9, weight: .semibold))
+                .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.mini)
+            .buttonStyle(.softSurface(prominent: justCopied, tint: justCopied ? DesignTokens.emerald : .accentColor, size: .mini, fullWidth: true))
         }
         .padding(7)
         .frame(width: 156, height: 124)
-        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.07), lineWidth: 0.75)
+        .background(
+            isHovered ? DesignTokens.cardHoverFill : DesignTokens.cardFill,
+            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
         )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(
+                    justCopied ? DesignTokens.emerald.opacity(0.45) : (isHovered ? DesignTokens.cardHoverBorder : DesignTokens.cardBorder),
+                    lineWidth: 0.75
+                )
+        )
+        .onHover { hovering in
+            withAnimation(DesignTokens.quickSpring) {
+                isHovered = hovering
+            }
+        }
     }
 
     @ViewBuilder

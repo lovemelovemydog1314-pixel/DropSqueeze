@@ -77,12 +77,13 @@ struct ShortcutCompressionProfileQuery: EntityQuery {
                     displayName: scenario.title
                 )
             }
-            let savedProfiles = AppModel.shared?.settings.savedProfiles.map { profile in
+            let profiles = AppModel.shared?.settings.savedProfiles ?? RulesSettings().savedProfiles
+            let savedProfiles = profiles.map { profile in
                 ShortcutCompressionProfile(
                     id: CompressionProfileReference.identifier(for: profile),
                     displayName: profile.name
                 )
-            } ?? []
+            }
             return [.current] + scenarios + savedProfiles
         }
     }
@@ -119,9 +120,26 @@ struct CompressMediaFilesIntent: AppIntent {
     }
 
     func perform() async throws -> some IntentResult & ReturnsValue<[IntentFile]> {
-        let inputURLs = files.compactMap(\.fileURL)
-        guard inputURLs.count == files.count else {
-            throw ShortcutIntentError.unavailableFiles
+        let tempInputDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dropsqueeze-shortcut-input-\(UUID().uuidString)", isDirectory: true)
+        var createdTempInputDir = false
+        defer { if createdTempInputDir { try? FileManager.default.removeItem(at: tempInputDir) } }
+
+        let inputURLs: [URL] = try files.map { file in
+            if let url = file.fileURL { return url }
+            guard !file.data.isEmpty else {
+                throw ShortcutIntentError.unavailableFiles
+            }
+            if !createdTempInputDir {
+                try FileManager.default.createDirectory(at: tempInputDir, withIntermediateDirectories: true)
+                createdTempInputDir = true
+            }
+            let ext = file.type?.preferredFilenameExtension ?? "bin"
+            let baseName = file.filename.isEmpty ? UUID().uuidString : file.filename
+            let filename = (baseName as NSString).pathExtension.isEmpty ? "\(baseName).\(ext)" : baseName
+            let tempURL = tempInputDir.appendingPathComponent("\(UUID().uuidString)-\(filename)")
+            try file.data.write(to: tempURL, options: .atomic)
+            return tempURL
         }
 
         let outputURLs = try await ShortcutCompressionBridge.compress(
@@ -132,12 +150,33 @@ struct CompressMediaFilesIntent: AppIntent {
             maximumImageSizeMB: maximumImageSizeMB,
             outputDestination: outputDestination.modelValue
         )
-        let outputs = outputURLs.map { url in
-            IntentFile(
-                fileURL: url,
-                filename: url.lastPathComponent,
-                type: UTType(filenameExtension: url.pathExtension) ?? .data
-            )
+        let scopedOutputFolder = outputDestination == .appDefault
+            ? await MainActor.run { AppModel.shared?.outputFolderURL }
+            : nil
+        let outputs = try outputURLs.map { url -> IntentFile in
+            let stageDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("dropsqueeze-shortcut-output-\(UUID().uuidString)", isDirectory: true)
+            do {
+                try FileManager.default.createDirectory(at: stageDir, withIntermediateDirectories: true)
+                let stagedURL = stageDir.appendingPathComponent(url.lastPathComponent)
+                let startedFolder = scopedOutputFolder?.startAccessingSecurityScopedResource() ?? false
+                let startedFile = url.startAccessingSecurityScopedResource()
+                defer {
+                    if startedFile { url.stopAccessingSecurityScopedResource() }
+                    if startedFolder { scopedOutputFolder?.stopAccessingSecurityScopedResource() }
+                }
+                try FileManager.default.copyItem(at: url, to: stagedURL)
+                var file = IntentFile(
+                    fileURL: stagedURL,
+                    filename: url.lastPathComponent,
+                    type: UTType(filenameExtension: url.pathExtension) ?? .data
+                )
+                file.removedOnCompletion = true
+                return file
+            } catch {
+                try? FileManager.default.removeItem(at: stageDir)
+                throw error
+            }
         }
         return .result(value: outputs)
     }

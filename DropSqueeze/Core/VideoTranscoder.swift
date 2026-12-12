@@ -182,12 +182,13 @@ final class VideoTranscoderCancellation: @unchecked Sendable {
         return cancelled
     }
 
-    func attach(_ sessionBox: ExportSessionBox) {
+    @discardableResult
+    func attach(_ sessionBox: ExportSessionBox) -> Bool {
         lock.lock()
+        defer { lock.unlock() }
+        guard !cancelled else { return false }
         self.sessionBox = sessionBox
-        let shouldCancel = cancelled
-        lock.unlock()
-        if shouldCancel { sessionBox.value.cancelExport() }
+        return true
     }
 
     func detach(_ sessionBox: ExportSessionBox) {
@@ -265,28 +266,26 @@ enum VideoTranscoder {
         let directory = outputDirectory ?? inputURL.deletingLastPathComponent()
         let stem = inputURL.deletingPathExtension().lastPathComponent
         let outputTag = trimRange == nil ? "-compressed" : "-edited"
-        var fileLengthLimits = targetSizeMB == nil ? [preset.fileLengthLimit].compactMap { $0 } : []
-        if let targetSizeMB {
-            let maximumBytes = Int64(targetSizeMB) * 1_000_000
-            fileLengthLimits.append(maximumBytes)
-        }
+        let strictFileLengthLimit: Int64? = targetSizeMB.map { Int64($0) * 1_000_000 } ?? preset.fileLengthLimit
+        var sessionFileLengthLimit = strictFileLengthLimit
         if bitrateTarget != .automatic, targetSizeMB == nil {
             let duration = try await asset.load(.duration)
             let seconds = trimRange?.durationSeconds ?? CMTimeGetSeconds(duration)
             guard seconds.isFinite, seconds > 0 else { throw VideoTranscodingError.cannotCreateExport }
             let desiredBytes = Double(bitrateTarget.rawValue) * 1_000 * seconds / 8
             guard desiredBytes < Double(Int64.max) else { throw VideoTranscodingError.cannotCreateExport }
-            fileLengthLimits.append(Int64(desiredBytes.rounded(.down)))
+            let bitrateBytes = Int64(desiredBytes.rounded(.down))
+            sessionFileLengthLimit = sessionFileLengthLimit.map { min($0, bitrateBytes) } ?? bitrateBytes
         }
-        let maximumFileLength = fileLengthLimits.min()
         let sourceSize = try fileManager.attributesOfItem(atPath: inputURL.path)[.size] as? NSNumber
         guard let sourceSize else { throw VideoTranscodingError.cannotCreateExport }
         let attemptNames = preset.exportAttempts(
             codec: codec,
-            needsSizeFallback: maximumFileLength != nil
+            needsSizeFallback: strictFileLengthLimit != nil
         )
         var lastExportError: Error?
         var foundOutputWithinLimit = false
+        var exceededLimit = false
 
         for (attemptIndex, presetName) in attemptNames.enumerated() {
             guard cancellation?.isCancelled != true, !Task.isCancelled else { throw VideoTranscodingError.cancelled }
@@ -306,15 +305,27 @@ enum VideoTranscoder {
             session.shouldOptimizeForNetworkUse = true
             if let trimRange { session.timeRange = trimRange.timeRange }
             if maximumFrameRate != .original {
-                let composition = try await AVMutableVideoComposition.videoComposition(withPropertiesOf: asset)
-                composition.sourceTrackIDForFrameTiming = kCMPersistentTrackID_Invalid
-                composition.frameDuration = CMTime(value: 1, timescale: Int32(maximumFrameRate.rawValue))
-                session.videoComposition = composition
+                let videoTracks = try await asset.loadTracks(withMediaType: .video)
+                if let primaryTrack = videoTracks.first {
+                    let nominalFPS = try await primaryTrack.load(.nominalFrameRate)
+                    if !nominalFPS.isFinite || nominalFPS <= 0 || nominalFPS > Float(maximumFrameRate.rawValue) {
+                        let composition = try await AVMutableVideoComposition.videoComposition(withPropertiesOf: asset)
+                        if !composition.instructions.isEmpty,
+                           composition.renderSize.width > 0,
+                           composition.renderSize.height > 0 {
+                            composition.sourceTrackIDForFrameTiming = kCMPersistentTrackID_Invalid
+                            composition.frameDuration = CMTime(value: 1, timescale: Int32(maximumFrameRate.rawValue))
+                            session.videoComposition = composition
+                        }
+                    }
+                }
             }
-            if let maximumFileLength { session.fileLengthLimit = maximumFileLength }
+            if let sessionFileLengthLimit { session.fileLengthLimit = sessionFileLengthLimit }
 
             let sessionBox = ExportSessionBox(session)
-            cancellation?.attach(sessionBox)
+            guard cancellation?.attach(sessionBox) ?? true else {
+                throw VideoTranscodingError.cancelled
+            }
             defer { cancellation?.detach(sessionBox) }
             do {
                 try await export(sessionBox, attemptIndex: attemptIndex, attemptCount: attemptNames.count, onProgress: onProgress)
@@ -329,7 +340,8 @@ enum VideoTranscoder {
                 lastExportError = VideoTranscodingError.exportFailed("无法读取转码结果大小")
                 continue
             }
-            if let maximumFileLength, resultSize.int64Value > maximumFileLength {
+            if let strictFileLengthLimit, resultSize.int64Value > strictFileLengthLimit {
+                exceededLimit = true
                 lastExportError = VideoTranscodingError.outputExceedsLimit
                 continue
             }
@@ -345,7 +357,7 @@ enum VideoTranscoder {
         }
 
         if foundOutputWithinLimit { throw VideoTranscodingError.outputNotSmaller }
-        if maximumFileLength != nil { throw VideoTranscodingError.outputExceedsLimit }
+        if exceededLimit { throw VideoTranscodingError.outputExceedsLimit }
         throw lastExportError ?? VideoTranscodingError.cannotCreateExport
     }
 
@@ -398,12 +410,20 @@ enum VideoTranscoder {
         for sourceTrack in videoTracks {
             let sourceTimeRange = try await sourceTrack.load(.timeRange)
             let preferredTransform = try await sourceTrack.load(.preferredTransform)
+            let naturalSize = try await sourceTrack.load(.naturalSize)
             guard let destinationTrack = composition.addMutableTrack(
                 withMediaType: .video,
                 preferredTrackID: kCMPersistentTrackID_Invalid
             ) else { throw VideoTranscodingError.cannotCreateExport }
             try destinationTrack.insertTimeRange(sourceTimeRange, of: sourceTrack, at: sourceTimeRange.start)
             destinationTrack.preferredTransform = preferredTransform
+            if composition.naturalSize == .zero {
+                let oriented = CGRect(origin: .zero, size: naturalSize).applying(preferredTransform)
+                let size = CGSize(width: abs(oriented.width), height: abs(oriented.height))
+                if size.width > 0, size.height > 0 {
+                    composition.naturalSize = size
+                }
+            }
         }
         return composition
     }
@@ -472,7 +492,9 @@ enum AudioExtractor {
         if let trimRange { session.timeRange = trimRange.timeRange }
 
         let sessionBox = ExportSessionBox(session)
-        cancellation?.attach(sessionBox)
+        guard cancellation?.attach(sessionBox) ?? true else {
+            throw AudioExtractionError.cancelled
+        }
         defer { cancellation?.detach(sessionBox) }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             sessionBox.value.exportAsynchronously {

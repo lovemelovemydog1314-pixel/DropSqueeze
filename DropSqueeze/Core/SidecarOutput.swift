@@ -25,6 +25,12 @@ enum SidecarOutput {
             if renamex_np(file.path, candidate.path, UInt32(RENAME_EXCL)) == 0 { return candidate }
             switch errno {
             case EEXIST:
+                let fileID = try? file.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier
+                let candidateID = try? candidate.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier
+                if let fileID, let candidateID, fileID.isEqual(candidateID) {
+                    if rename(file.path, candidate.path) == 0 { return candidate }
+                    return file
+                }
                 index += 1
             case ENOTSUP:
                 // Some volumes, including exFAT, lack exclusive rename. Serialize the
