@@ -33,7 +33,11 @@ final class CompressionFeedbackController {
         if haptics {
             NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
         }
-        guard let soundName, soundName != CompressionFeedbackSound.none.rawValue else { return }
-        NSSound(named: soundName)?.play()
+        guard let soundName, soundName != CompressionFeedbackSound.none.rawValue,
+              let sound = NSSound(named: soundName) else { return }
+        if sound.isPlaying {
+            sound.stop()
+        }
+        sound.play()
     }
 }

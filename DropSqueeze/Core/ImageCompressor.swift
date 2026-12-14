@@ -362,14 +362,13 @@ enum ImageCompressor {
         var candidates = [Data]()
 
         if let cgImage = try? orientedCGImage(source: source, properties: sourceProperties, resizedImage: resizedImage),
-           let rgb = decodeRGB8OverWhite(cgImage: cgImage) {
-            let icc = cgImage.colorSpace?.copyICCData() as Data?
+           let decoded = decodeRGB8OverWhite(cgImage: cgImage, stripMetadata: stripMetadata) {
             if var mozData = backend.encodeJPEG(
-                rgb: rgb,
+                rgb: decoded.rgb,
                 width: cgImage.width,
                 height: cgImage.height,
                 quality: quality,
-                iccProfile: icc
+                iccProfile: decoded.iccProfile
             ) {
                 if !stripMetadata,
                    let withMetadata = attachMetadata(from: source, toJPEGData: mozData) {
@@ -420,31 +419,50 @@ enum ImageCompressor {
         return Data(referencing: output)
     }
 
-    private static func decodeRGB8OverWhite(cgImage: CGImage) -> [UInt8]? {
+    private static func decodeRGB8OverWhite(cgImage: CGImage, stripMetadata: Bool) -> (rgb: [UInt8], iccProfile: Data?)? {
         let width = cgImage.width
         let height = cgImage.height
         guard width > 0, height > 0, width <= PNGQuantizer.maxInspectablePixels / height else { return nil }
 
         let bytesPerRow = width * 4
         var rgba = [UInt8](repeating: 255, count: bytesPerRow * height)
-        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let srgbSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         let bitmapInfo = CGBitmapInfo.byteOrder32Big.union(
             CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
         )
 
+        var chosenSpace: CGColorSpace = srgbSpace
         let drew = rgba.withUnsafeMutableBytes { ptr -> Bool in
-            guard let base = ptr.baseAddress,
-                  let context = CGContext(
+            guard let base = ptr.baseAddress else { return false }
+            let context: CGContext?
+            if let sourceSpace = cgImage.colorSpace,
+               sourceSpace.model == .rgb,
+               sourceSpace.numberOfComponents == 3,
+               !sourceSpace.isWideGamutRGB || sourceSpace.name == CGColorSpace.displayP3,
+               let sourceCtx = CGContext(
+                data: base,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: bytesPerRow,
+                space: sourceSpace,
+                bitmapInfo: bitmapInfo.rawValue
+               ) {
+                chosenSpace = sourceSpace
+                context = sourceCtx
+            } else {
+                chosenSpace = srgbSpace
+                context = CGContext(
                     data: base,
                     width: width,
                     height: height,
                     bitsPerComponent: 8,
                     bytesPerRow: bytesPerRow,
-                    space: colorSpace,
+                    space: srgbSpace,
                     bitmapInfo: bitmapInfo.rawValue
-                  ) else {
-                return false
+                )
             }
+            guard let context else { return false }
             context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
             context.fill(CGRect(x: 0, y: 0, width: width, height: height))
             context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
@@ -465,7 +483,13 @@ enum ImageCompressor {
                 }
             }
         }
-        return rgb
+        let iccProfile: Data?
+        if stripMetadata, chosenSpace.name == CGColorSpace.sRGB {
+            iccProfile = nil
+        } else {
+            iccProfile = chosenSpace.copyICCData() as Data?
+        }
+        return (rgb, iccProfile)
     }
 
     // MARK: - WebP Pipeline
@@ -735,8 +759,8 @@ enum ImageCompressor {
         if didResizeRetinaTo1x { return (72, 72) }
         let dpiW = (properties[kCGImagePropertyDPIWidth] as? NSNumber)?.doubleValue
         let dpiH = (properties[kCGImagePropertyDPIHeight] as? NSNumber)?.doubleValue
-        let x = dpiW.flatMap { $0 > 0 ? Int($0.rounded()) : nil }
-        let y = dpiH.flatMap { $0 > 0 ? Int($0.rounded()) : nil }
+        let x = dpiW.flatMap { ($0.isFinite && $0 >= 1 && $0 <= 100_000) ? Int($0.rounded()) : nil }
+        let y = dpiH.flatMap { ($0.isFinite && $0 >= 1 && $0 <= 100_000) ? Int($0.rounded()) : nil }
         return (x, y)
     }
 

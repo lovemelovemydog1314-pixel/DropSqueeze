@@ -92,7 +92,10 @@ enum VideoPerceptualSampler {
         }
 
         let targetSSIM = targetSSIMThreshold(for: preset)
-        let comparableSourceBytes = Double(source.fileSizeBytes) * (source.effectiveDurationSeconds / max(0.25, source.durationSeconds))
+        let isTrimmed = source.effectiveDurationSeconds < source.durationSeconds * 0.99
+        let comparableSourceBytes = isTrimmed
+            ? Double(source.fileSizeBytes)
+            : Double(source.fileSizeBytes) * (source.effectiveDurationSeconds / max(0.25, source.durationSeconds))
         let estimatedAudioBytes = basePlan.includeAudio
             ? Double(basePlan.audioBitrate) * source.effectiveDurationSeconds / 8.0
             : 0.0
@@ -130,7 +133,7 @@ enum VideoPerceptualSampler {
                 includeAudio: false,
                 audioBitrate: 0,
                 audioChannels: 0,
-                enableStaticFrameDeduplication: false
+                enableStaticFrameDeduplication: basePlan.enableStaticFrameDeduplication
             )
 
             let sampleURL = tempDirectory.appendingPathComponent(".dropsqueeze-sample-\(UUID().uuidString).mp4")
@@ -221,7 +224,9 @@ enum VideoPerceptualSampler {
             throw VideoTranscodingError.cannotCreateExport
         }
         destinationTrack.preferredTransform = preferredTransform
-        composition.naturalSize = naturalSize
+        let orientedBounds = CGRect(origin: .zero, size: naturalSize).applying(preferredTransform)
+        let orientedSize = CGSize(width: abs(orientedBounds.width), height: abs(orientedBounds.height))
+        composition.naturalSize = (orientedSize.width > 0 && orientedSize.height > 0) ? orientedSize : naturalSize
 
         let startSeconds = effectiveTimeRange.start.seconds
         let totalDuration = effectiveTimeRange.duration.seconds
@@ -278,7 +283,6 @@ enum VideoPerceptualSampler {
         let output: AVAssetReaderOutput
         if toneMapHDR {
             let comp = try await AVMutableVideoComposition.videoComposition(withPropertiesOf: asset)
-            comp.renderSize = orientedSize
             comp.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
             comp.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
             comp.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
@@ -300,24 +304,29 @@ enum VideoPerceptualSampler {
         var lastGrid: [Float]?
         var lastTime: Double = 0
 
-        while targetIndex < timestamps.count, let buffer = output.copyNextSampleBuffer() {
-            let pts = CMSampleBufferGetPresentationTimeStamp(buffer).seconds
-            guard pts.isFinite else { continue }
-            guard let pixelBuffer = CMSampleBufferGetImageBuffer(buffer) else { continue }
+        while targetIndex < timestamps.count {
+            let shouldBreak = autoreleasepool { () -> Bool in
+                guard let buffer = output.copyNextSampleBuffer() else { return true }
+                let pts = CMSampleBufferGetPresentationTimeStamp(buffer).seconds
+                guard pts.isFinite else { return false }
+                guard let pixelBuffer = CMSampleBufferGetImageBuffer(buffer) else { return false }
 
-            let target = timestamps[targetIndex]
-            if pts + 0.02 >= target {
-                let grid = downsampleLuma(pixelBuffer: pixelBuffer)
-                while targetIndex < timestamps.count && pts + 0.02 >= timestamps[targetIndex] {
-                    results.append(LumaSample(time: timestamps[targetIndex], pixels: grid))
-                    targetIndex += 1
+                let target = timestamps[targetIndex]
+                if pts + 0.02 >= target {
+                    let grid = downsampleLuma(pixelBuffer: pixelBuffer)
+                    while targetIndex < timestamps.count && pts + 0.02 >= timestamps[targetIndex] {
+                        results.append(LumaSample(time: timestamps[targetIndex], pixels: grid))
+                        targetIndex += 1
+                    }
+                    lastGrid = grid
+                    lastTime = pts
+                } else {
+                    lastGrid = downsampleLuma(pixelBuffer: pixelBuffer)
+                    lastTime = pts
                 }
-                lastGrid = grid
-                lastTime = pts
-            } else {
-                lastGrid = downsampleLuma(pixelBuffer: pixelBuffer)
-                lastTime = pts
+                return false
             }
+            if shouldBreak { break }
         }
 
         if let lastGrid {

@@ -7,31 +7,30 @@ import VideoToolbox
 
 private final class PipelineStateBox: @unchecked Sendable {
     private let lock = NSLock()
-    private var activeReaders: [AVAssetReader] = []
+    private var abortHandlers: [@Sendable () -> Void] = []
     private var cancelled = false
     private var recordedError: Error?
 
-    func register(reader: AVAssetReader) {
+    func registerAbortHandler(_ handler: @escaping @Sendable () -> Void) {
         lock.lock()
-        activeReaders.append(reader)
-        let shouldCancel = cancelled
+        let alreadyAborted = cancelled || recordedError != nil
+        if !alreadyAborted {
+            abortHandlers.append(handler)
+        }
         lock.unlock()
-        if shouldCancel { reader.cancelReading() }
-    }
-
-    func unregister(reader: AVAssetReader) {
-        lock.lock()
-        activeReaders.removeAll { $0 === reader }
-        lock.unlock()
+        if alreadyAborted {
+            handler()
+        }
     }
 
     func cancel() {
         lock.lock()
         cancelled = true
-        let readers = activeReaders
+        let handlers = abortHandlers
+        abortHandlers.removeAll()
         lock.unlock()
-        for reader in readers {
-            reader.cancelReading()
+        for handler in handlers {
+            handler()
         }
     }
 
@@ -43,8 +42,14 @@ private final class PipelineStateBox: @unchecked Sendable {
 
     func setErrorIfNil(_ error: Error) {
         lock.lock()
-        if recordedError == nil { recordedError = error }
+        let shouldNotify = recordedError == nil
+        if shouldNotify { recordedError = error }
+        let handlers = shouldNotify ? abortHandlers : []
+        if shouldNotify { abortHandlers.removeAll() }
         lock.unlock()
+        for handler in handlers {
+            handler()
+        }
     }
 
     var error: Error? {
@@ -52,6 +57,51 @@ private final class PipelineStateBox: @unchecked Sendable {
         defer { lock.unlock() }
         return recordedError
     }
+}
+
+private final class TrackFinishCoordinator: @unchecked Sendable {
+    private var finished = false
+    private var activeReader: AVAssetReader?
+    private let queue: DispatchQueue
+    private let input: AVAssetWriterInput
+    private let group: DispatchGroup
+
+    init(queue: DispatchQueue, input: AVAssetWriterInput, group: DispatchGroup) {
+        self.queue = queue
+        self.input = input
+        self.group = group
+    }
+
+    var isFinished: Bool { finished }
+
+    func setActiveReader(_ reader: AVAssetReader?) {
+        activeReader = reader
+    }
+
+    func finishOnQueue() {
+        guard !finished else { return }
+        finished = true
+        if let activeReader, activeReader.status == .reading {
+            activeReader.cancelReading()
+        }
+        activeReader = nil
+        input.markAsFinished()
+        group.leave()
+    }
+
+    func dispatchFinish() {
+        queue.async { [self] in
+            self.finishOnQueue()
+        }
+    }
+}
+
+private final class PassProgressBox: @unchecked Sendable {
+    var passIndex = 0
+    var activeReader: AVAssetReader?
+    var activeOutput: AVAssetReaderOutput?
+    var pendingRanges: [CMTimeRange] = []
+    var rangeIndex = 0
 }
 
 private final class FrameRateAndStaticFilter {
@@ -280,23 +330,43 @@ enum HardwareVideoPipeline {
         writer.add(videoInput)
 
         var audioInput: AVAssetWriterInput?
+        var resolvedAudioChannels = plan.audioChannels
         var audioTracks: [AVAssetTrack] = []
         if plan.includeAudio && source.hasAudio {
             audioTracks = try await asset.loadTracks(withMediaType: .audio)
             if !audioTracks.isEmpty {
-                let audioSettings: [String: Any] = [
-                    AVFormatIDKey: kAudioFormatMPEG4AAC,
-                    AVSampleRateKey: 44_100,
-                    AVNumberOfChannelsKey: plan.audioChannels,
-                    AVEncoderBitRateKey: plan.audioBitrate
+                let candidateAudioSettings: [[String: Any]] = [
+                    [
+                        AVFormatIDKey: kAudioFormatMPEG4AAC,
+                        AVSampleRateKey: 44_100,
+                        AVNumberOfChannelsKey: plan.audioChannels,
+                        AVEncoderBitRateKey: plan.audioBitrate
+                    ],
+                    [
+                        AVFormatIDKey: kAudioFormatMPEG4AAC,
+                        AVSampleRateKey: 44_100,
+                        AVNumberOfChannelsKey: 2,
+                        AVEncoderBitRateKey: 96_000
+                    ],
+                    [
+                        AVFormatIDKey: kAudioFormatMPEG4AAC,
+                        AVSampleRateKey: 44_100,
+                        AVNumberOfChannelsKey: 1,
+                        AVEncoderBitRateKey: 64_000
+                    ]
                 ]
-                if writer.canApply(outputSettings: audioSettings, forMediaType: .audio) {
-                    let input = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
+                for candidate in candidateAudioSettings where writer.canApply(outputSettings: candidate, forMediaType: .audio) {
+                    let input = AVAssetWriterInput(mediaType: .audio, outputSettings: candidate)
                     input.expectsMediaDataInRealTime = false
                     if writer.canAdd(input) {
                         writer.add(input)
                         audioInput = input
+                        resolvedAudioChannels = (candidate[AVNumberOfChannelsKey] as? Int) ?? plan.audioChannels
+                        break
                     }
+                }
+                guard audioInput != nil else {
+                    throw VideoTranscodingError.cannotCreateExport
                 }
             }
         }
@@ -309,7 +379,6 @@ enum HardwareVideoPipeline {
         let hdrToneMapComposition: AVMutableVideoComposition?
         if plan.toneMapHDRToSDR {
             let comp = try await AVMutableVideoComposition.videoComposition(withPropertiesOf: asset)
-            comp.renderSize = plan.orientedOutputSize
             comp.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
             comp.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
             comp.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
@@ -339,10 +408,11 @@ enum HardwareVideoPipeline {
 
         if let audioInput, !audioTracks.isEmpty {
             completionGroup.enter()
+            let audioCoord = TrackFinishCoordinator(queue: audioQueue, input: audioInput, group: completionGroup)
             let audioOutputSettings: [String: Any] = [
                 AVFormatIDKey: kAudioFormatLinearPCM,
                 AVSampleRateKey: 44_100,
-                AVNumberOfChannelsKey: plan.audioChannels,
+                AVNumberOfChannelsKey: resolvedAudioChannels,
                 AVLinearPCMBitDepthKey: 16,
                 AVLinearPCMIsFloatKey: false,
                 AVLinearPCMIsBigEndianKey: false,
@@ -360,49 +430,54 @@ enum HardwareVideoPipeline {
                 guard audioReader.startReading() else {
                     throw VideoTranscodingError.exportFailed(audioReader.error?.localizedDescription ?? "无法读取音频")
                 }
-                stateBox.register(reader: audioReader)
+                audioCoord.setActiveReader(audioReader)
+                stateBox.registerAbortHandler {
+                    audioCoord.dispatchFinish()
+                }
 
-                var audioFinished = false
                 audioInput.requestMediaDataWhenReady(on: audioQueue) {
-                    guard !audioFinished else { return }
+                    guard !audioCoord.isFinished else { return }
+                    if stateBox.isCancelled || cancellation?.isCancelled == true || stateBox.error != nil || writer.status == .failed || writer.status == .cancelled {
+                        audioCoord.finishOnQueue()
+                        return
+                    }
                     while audioInput.isReadyForMoreMediaData {
-                        if stateBox.isCancelled || cancellation?.isCancelled == true {
-                            audioFinished = true
-                            audioReader.cancelReading()
-                            audioInput.markAsFinished()
-                            completionGroup.leave()
+                        if stateBox.isCancelled || cancellation?.isCancelled == true || stateBox.error != nil || writer.status == .failed || writer.status == .cancelled {
+                            audioCoord.finishOnQueue()
                             return
                         }
-                        if let buffer = audioOutput.copyNextSampleBuffer() {
-                            if !audioInput.append(buffer) {
-                                audioFinished = true
-                                if let err = writer.error {
+                        let shouldContinue = autoreleasepool { () -> Bool in
+                            if let buffer = audioOutput.copyNextSampleBuffer() {
+                                if !audioInput.append(buffer) {
+                                    stateBox.setErrorIfNil(VideoTranscodingError.exportFailed(writer.error?.localizedDescription ?? "无法写入音频"))
+                                    audioCoord.finishOnQueue()
+                                    return false
+                                }
+                                return true
+                            } else {
+                                if audioReader.status == .failed, let err = audioReader.error {
                                     stateBox.setErrorIfNil(VideoTranscodingError.exportFailed(err.localizedDescription))
                                 }
-                                audioReader.cancelReading()
-                                audioInput.markAsFinished()
-                                completionGroup.leave()
-                                return
+                                audioCoord.finishOnQueue()
+                                return false
                             }
-                        } else {
-                            audioFinished = true
-                            if audioReader.status == .failed, let err = audioReader.error {
-                                stateBox.setErrorIfNil(VideoTranscodingError.exportFailed(err.localizedDescription))
-                            }
-                            audioInput.markAsFinished()
-                            completionGroup.leave()
-                            return
                         }
+                        if !shouldContinue { return }
                     }
                 }
             } catch {
-                audioInput.markAsFinished()
                 stateBox.setErrorIfNil(error)
-                completionGroup.leave()
+                audioQueue.async {
+                    audioCoord.finishOnQueue()
+                }
             }
         }
 
         completionGroup.enter()
+        let videoCoord = TrackFinishCoordinator(queue: videoQueue, input: videoInput, group: completionGroup)
+        stateBox.registerAbortHandler {
+            videoCoord.dispatchFinish()
+        }
         let expectsMultiPass = videoInput.canPerformMultiplePasses
         let pixelFormat = plan.preserveHDR10Bit
             ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
@@ -439,84 +514,71 @@ enum HardwareVideoPipeline {
             guard reader.startReading() else {
                 throw VideoTranscodingError.exportFailed(reader.error?.localizedDescription ?? "无法读取视频画面")
             }
-            stateBox.register(reader: reader)
             return (reader, output)
         }
 
         if expectsMultiPass {
-            var passIndex = 0
-            var activeReader: AVAssetReader?
-            var activeOutput: AVAssetReaderOutput?
-            var pendingRanges: [CMTimeRange] = []
-            var rangeIndex = 0
-            var didCompleteVideo = false
+            let passBox = PassProgressBox()
 
             videoInput.respondToEachPassDescription(on: videoQueue) {
-                guard !didCompleteVideo else { return }
-                if stateBox.isCancelled || cancellation?.isCancelled == true {
-                    didCompleteVideo = true
-                    activeReader?.cancelReading()
-                    videoInput.markAsFinished()
-                    completionGroup.leave()
+                guard !videoCoord.isFinished else { return }
+                if stateBox.isCancelled || cancellation?.isCancelled == true || stateBox.error != nil || writer.status == .failed || writer.status == .cancelled {
+                    videoCoord.finishOnQueue()
                     return
                 }
 
                 guard let passDescription = videoInput.currentPassDescription else {
-                    didCompleteVideo = true
-                    videoInput.markAsFinished()
-                    completionGroup.leave()
+                    videoCoord.finishOnQueue()
                     return
                 }
 
                 frameFilter.resetForNewPass()
-                pendingRanges = passDescription.sourceTimeRanges.compactMap { value in
+                passBox.pendingRanges = passDescription.sourceTimeRanges.compactMap { value in
                     let intersected = CMTimeRangeGetIntersection(effectiveTimeRange, otherRange: value.timeRangeValue)
                     guard intersected.isValid, !intersected.isEmpty, intersected.duration.seconds > 0.001 else {
                         return nil
                     }
                     return intersected
                 }
-                if pendingRanges.isEmpty {
+                if passBox.pendingRanges.isEmpty {
                     videoInput.markCurrentPassAsFinished()
-                    passIndex += 1
+                    passBox.passIndex += 1
                     return
                 }
-                rangeIndex = 0
-                activeReader = nil
-                activeOutput = nil
+                passBox.rangeIndex = 0
+                passBox.activeReader = nil
+                passBox.activeOutput = nil
+                videoCoord.setActiveReader(nil)
 
-                let currentPass = passIndex
-                passIndex += 1
+                let currentPass = passBox.passIndex
+                passBox.passIndex += 1
 
                 @Sendable func finishPassOrAdvance() -> Bool {
-                    if let reader = activeReader {
-                        stateBox.unregister(reader: reader)
+                    if let reader = passBox.activeReader {
+                        videoCoord.setActiveReader(nil)
                         if reader.status == .failed, let err = reader.error {
                             stateBox.setErrorIfNil(VideoTranscodingError.exportFailed(err.localizedDescription))
-                            activeReader = nil
-                            activeOutput = nil
-                            didCompleteVideo = true
-                            videoInput.markAsFinished()
-                            completionGroup.leave()
+                            passBox.activeReader = nil
+                            passBox.activeOutput = nil
+                            videoCoord.finishOnQueue()
                             return false
                         }
                     }
-                    activeReader = nil
-                    activeOutput = nil
+                    passBox.activeReader = nil
+                    passBox.activeOutput = nil
 
-                    while rangeIndex < pendingRanges.count {
-                        let range = pendingRanges[rangeIndex]
-                        rangeIndex += 1
+                    while passBox.rangeIndex < passBox.pendingRanges.count {
+                        let range = passBox.pendingRanges[passBox.rangeIndex]
+                        passBox.rangeIndex += 1
                         do {
                             let (reader, output) = try makeVideoReaderOutput(for: range)
-                            activeReader = reader
-                            activeOutput = output
+                            passBox.activeReader = reader
+                            passBox.activeOutput = output
+                            videoCoord.setActiveReader(reader)
                             return true
                         } catch {
                             stateBox.setErrorIfNil(error)
-                            didCompleteVideo = true
-                            videoInput.markAsFinished()
-                            completionGroup.leave()
+                            videoCoord.finishOnQueue()
                             return false
                         }
                     }
@@ -526,113 +588,124 @@ enum HardwareVideoPipeline {
                 }
 
                 videoInput.requestMediaDataWhenReady(on: videoQueue) {
-                    guard !didCompleteVideo else { return }
+                    guard !videoCoord.isFinished else { return }
+                    if stateBox.isCancelled || cancellation?.isCancelled == true || stateBox.error != nil || writer.status == .failed || writer.status == .cancelled {
+                        videoCoord.finishOnQueue()
+                        return
+                    }
                     while videoInput.isReadyForMoreMediaData {
-                        if stateBox.isCancelled || cancellation?.isCancelled == true {
-                            didCompleteVideo = true
-                            activeReader?.cancelReading()
-                            videoInput.markAsFinished()
-                            completionGroup.leave()
+                        if stateBox.isCancelled || cancellation?.isCancelled == true || stateBox.error != nil || writer.status == .failed || writer.status == .cancelled {
+                            videoCoord.finishOnQueue()
                             return
                         }
 
-                        if activeOutput == nil {
+                        if passBox.activeOutput == nil {
                             if !finishPassOrAdvance() { return }
                         }
 
-                        guard let output = activeOutput else { return }
-                        if let buffer = output.copyNextSampleBuffer() {
-                            if frameFilter.shouldEmit(sampleBuffer: buffer) {
-                                if !videoInput.append(buffer) {
-                                    didCompleteVideo = true
-                                    activeReader?.cancelReading()
-                                    if let err = writer.error {
-                                        stateBox.setErrorIfNil(VideoTranscodingError.exportFailed(err.localizedDescription))
+                        guard let output = passBox.activeOutput else { return }
+                        let shouldContinue = autoreleasepool { () -> Bool in
+                            if let buffer = output.copyNextSampleBuffer() {
+                                if frameFilter.shouldEmit(sampleBuffer: buffer) {
+                                    if !videoInput.append(buffer) {
+                                        stateBox.setErrorIfNil(VideoTranscodingError.exportFailed(writer.error?.localizedDescription ?? "无法写入视频帧"))
+                                        videoCoord.finishOnQueue()
+                                        return false
                                     }
-                                    videoInput.markAsFinished()
-                                    completionGroup.leave()
-                                    return
-                                }
-                                let pts = CMSampleBufferGetPresentationTimeStamp(buffer).seconds
-                                if pts.isFinite {
-                                    let rawProgress = max(0, min(1, (pts - effectiveStart) / effectiveDuration))
-                                    let weighted: Double
-                                    if currentPass == 0 {
-                                        weighted = rawProgress * 0.38
-                                    } else {
-                                        weighted = 0.38 + rawProgress * 0.58
+                                    let pts = CMSampleBufferGetPresentationTimeStamp(buffer).seconds
+                                    if pts.isFinite {
+                                        let rawProgress = max(0, min(1, (pts - effectiveStart) / effectiveDuration))
+                                        let weighted: Double
+                                        if currentPass == 0 {
+                                            weighted = rawProgress * 0.38
+                                        } else {
+                                            weighted = 0.38 + rawProgress * 0.58
+                                        }
+                                        onProgress?(weighted)
                                     }
-                                    onProgress?(weighted)
                                 }
+                                return true
+                            } else {
+                                if let tail = frameFilter.takePendingTailSample(),
+                                   videoInput.isReadyForMoreMediaData {
+                                    if !videoInput.append(tail) {
+                                        stateBox.setErrorIfNil(VideoTranscodingError.exportFailed(writer.error?.localizedDescription ?? "无法写入视频帧"))
+                                        videoCoord.finishOnQueue()
+                                        return false
+                                    }
+                                }
+                                return finishPassOrAdvance()
                             }
-                        } else {
-                            if let tail = frameFilter.takePendingTailSample(),
-                               videoInput.isReadyForMoreMediaData {
-                                _ = videoInput.append(tail)
-                            }
-                            if !finishPassOrAdvance() { return }
                         }
+                        if !shouldContinue { return }
                     }
                 }
             }
         } else {
             do {
                 let (videoReader, videoOutput) = try makeVideoReaderOutput(for: effectiveTimeRange)
-                var videoFinished = false
+                videoCoord.setActiveReader(videoReader)
                 videoInput.requestMediaDataWhenReady(on: videoQueue) {
-                    guard !videoFinished else { return }
+                    guard !videoCoord.isFinished else { return }
+                    if stateBox.isCancelled || cancellation?.isCancelled == true || stateBox.error != nil || writer.status == .failed || writer.status == .cancelled {
+                        videoCoord.finishOnQueue()
+                        return
+                    }
                     while videoInput.isReadyForMoreMediaData {
-                        if stateBox.isCancelled || cancellation?.isCancelled == true {
-                            videoFinished = true
-                            videoReader.cancelReading()
-                            videoInput.markAsFinished()
-                            completionGroup.leave()
+                        if stateBox.isCancelled || cancellation?.isCancelled == true || stateBox.error != nil || writer.status == .failed || writer.status == .cancelled {
+                            videoCoord.finishOnQueue()
                             return
                         }
-                        if let buffer = videoOutput.copyNextSampleBuffer() {
-                            if frameFilter.shouldEmit(sampleBuffer: buffer) {
-                                if !videoInput.append(buffer) {
-                                    videoFinished = true
-                                    videoReader.cancelReading()
-                                    if let err = writer.error {
-                                        stateBox.setErrorIfNil(VideoTranscodingError.exportFailed(err.localizedDescription))
+                        let shouldContinue = autoreleasepool { () -> Bool in
+                            if let buffer = videoOutput.copyNextSampleBuffer() {
+                                if frameFilter.shouldEmit(sampleBuffer: buffer) {
+                                    if !videoInput.append(buffer) {
+                                        stateBox.setErrorIfNil(VideoTranscodingError.exportFailed(writer.error?.localizedDescription ?? "无法写入视频帧"))
+                                        videoCoord.finishOnQueue()
+                                        return false
                                     }
-                                    videoInput.markAsFinished()
-                                    completionGroup.leave()
-                                    return
+                                    let pts = CMSampleBufferGetPresentationTimeStamp(buffer).seconds
+                                    if pts.isFinite {
+                                        let rawProgress = max(0, min(1, (pts - effectiveStart) / effectiveDuration))
+                                        onProgress?(rawProgress * 0.96)
+                                    }
                                 }
-                                let pts = CMSampleBufferGetPresentationTimeStamp(buffer).seconds
-                                if pts.isFinite {
-                                    let rawProgress = max(0, min(1, (pts - effectiveStart) / effectiveDuration))
-                                    onProgress?(rawProgress * 0.96)
+                                return true
+                            } else {
+                                if let tail = frameFilter.takePendingTailSample(),
+                                   videoInput.isReadyForMoreMediaData {
+                                    if !videoInput.append(tail) {
+                                        stateBox.setErrorIfNil(VideoTranscodingError.exportFailed(writer.error?.localizedDescription ?? "无法写入视频帧"))
+                                        videoCoord.finishOnQueue()
+                                        return false
+                                    }
                                 }
+                                if videoReader.status == .failed, let err = videoReader.error {
+                                    stateBox.setErrorIfNil(VideoTranscodingError.exportFailed(err.localizedDescription))
+                                }
+                                videoCoord.finishOnQueue()
+                                return false
                             }
-                        } else {
-                            if let tail = frameFilter.takePendingTailSample(),
-                               videoInput.isReadyForMoreMediaData {
-                                _ = videoInput.append(tail)
-                            }
-                            videoFinished = true
-                            if videoReader.status == .failed, let err = videoReader.error {
-                                stateBox.setErrorIfNil(VideoTranscodingError.exportFailed(err.localizedDescription))
-                            }
-                            videoInput.markAsFinished()
-                            completionGroup.leave()
-                            return
                         }
+                        if !shouldContinue { return }
                     }
                 }
             } catch {
-                videoInput.markAsFinished()
                 stateBox.setErrorIfNil(error)
-                completionGroup.leave()
+                videoQueue.async {
+                    videoCoord.finishOnQueue()
+                }
             }
         }
 
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            completionGroup.notify(queue: DispatchQueue.global(qos: .utility)) {
-                continuation.resume()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                completionGroup.notify(queue: DispatchQueue.global(qos: .utility)) {
+                    continuation.resume()
+                }
             }
+        } onCancel: {
+            stateBox.cancel()
         }
 
         if stateBox.isCancelled || cancellation?.isCancelled == true || Task.isCancelled {
@@ -643,6 +716,10 @@ enum HardwareVideoPipeline {
         if let recordedError = stateBox.error {
             writer.cancelWriting()
             throw recordedError
+        }
+
+        guard writer.status == .writing else {
+            throw VideoTranscodingError.exportFailed(writer.error?.localizedDescription ?? "视频转码未能完成")
         }
 
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in

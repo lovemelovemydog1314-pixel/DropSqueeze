@@ -1,7 +1,7 @@
 /* DropSqueeze Localizable.strings (fr) */
 
 "%0.2f 秒" = "%0.2f sec";
-"%@ · 配置已删除" = "%@ · Profichier supprimé";
+"%@ · 配置已删除" = "%@ · Profil supprimé";
 "%@ – %@ · 共 %@" = "%@ – %@ · Total %@";
 "%@ 等 %d 个文件" = "Fichiers %@ et %d au total";
 "%@已省 %d%%：%@" = "%@ enregistré %d%% : %@";
@@ -458,7 +458,7 @@
 "解锁 PDF 高级压缩" = "Débloquer compression PDF";
 "解锁 Pro · 本周已省 %@" = "Débloquer Pro · %@ économisés cette semaine";
 "解锁无限自动压缩、批量处理、多文件夹监控，以及 WebP、Retina、GIF 和 PDF 压缩。" = "Déverrouillez la compression automatique et par lots illimitée, la surveillance multi-dossiers et la compression WebP, Retina, GIF et PDF.";
-"解锁：%@" = ": %@";
+"解锁：%@" = "Débloquer : %@";
 "订阅将按 App Store 页面周期自动续费，可在 Apple ID 订阅管理中随时取消。" = "Les abonnements se renouvellent automatiquement à la intervalle indiqué dans le App Store. Annulez à tout moment dans les paramètres d'abonnement Apple ID.";
 "订阅期间享有全部 Pro 功能。" = "Profitez de toutes les fonctionnalités Pro pendant votre abonnement.";
 "设置" = "Réglages";
@@ -650,3 +650,21 @@
 "隐藏压缩舱 (Esc / %@)" = "Masquer la zone de dépôt (Esc / %@)";
 "默认" = "Défaut";
 "默认输出方式" = "Sortie par défaut";
+"临时缓存占用" = "Cache temporaire";
+"清理缓存" = "Vider le cache";
+"自动清理策略" = "Nettoyage auto";
+"缓存容量上限" = "Limite du cache";
+"退出时清理" = "À la fermeture";
+"保留 24 小时" = "Garder 24 h";
+"保留 3 天" = "Garder 3 jours";
+"保留 7 天" = "Garder 7 jours";
+"自动清理暂存与撤销备份，不影响原文件及已保存结果。" = "Supprime automatiquement les fichiers temporaires et sauvegardes d'annulation sans toucher aux originaux ni aux exports.";
+"已清理缓存，释放 %@" = "Cache vidé, %@ libérés";
+"临时缓存已清空" = "Le cache temporaire est vide";
+"清除全部" = "Tout effacer";
+"清除全部结果" = "Effacer tous les résultats";
+"移除此项" = "Retirer cet élément";
+"切换为「%@」？" = "Passer à « %@ » ?";
+"当前已有 %d 个压缩结果，将基于原素材重新压缩。" = "%d résultats compressés sont prêts. La recompression partira des originaux.";
+"仅切换" = "Changer seulement";
+"重新压缩" = "Recompresser";

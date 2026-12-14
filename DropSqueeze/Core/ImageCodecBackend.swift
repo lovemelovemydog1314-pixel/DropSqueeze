@@ -193,8 +193,8 @@ struct NativeImageCodecKitBackend: ImageCodecBackend {
                 3,
                 2,
                 stripMetadata ? 1 : 0,
-                UInt32(max(0, dpiX ?? 0)),
-                UInt32(max(0, dpiY ?? 0)),
+                UInt32(min(100_000, max(0, dpiX ?? 0))),
+                UInt32(min(100_000, max(0, dpiY ?? 0))),
                 &buffer
             )
         }

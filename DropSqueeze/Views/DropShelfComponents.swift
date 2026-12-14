@@ -27,12 +27,21 @@ final class ShelfThumbnailCache {
     }
 
     func thumbnail(for url: URL, size: CGSize) async -> NSImage? {
+        guard !HistoryItem.isTrashedURL(url) else { return nil }
         let key = cacheKey(for: url, size: size)
         if let existing = cache.object(forKey: key as NSString) {
             return existing
         }
 
         let startedAccess = url.startAccessingSecurityScopedResource()
+        guard FileManager.default.fileExists(atPath: url.path),
+              FileManager.default.isReadableFile(atPath: url.path) else {
+            if startedAccess {
+                url.stopAccessingSecurityScopedResource()
+            }
+            return nil
+        }
+
         let scale = NSScreen.main?.backingScaleFactor ?? 2.0
         let request = QLThumbnailGenerator.Request(
             fileAt: url,
@@ -56,6 +65,9 @@ final class ShelfThumbnailCache {
     }
 
     private func cacheKey(for url: URL, size: CGSize) -> String {
+        if HistoryItem.isTrashedURL(url) {
+            return "\(url.path)|trashed|\(Int(size.width))x\(Int(size.height))"
+        }
         let started = url.startAccessingSecurityScopedResource()
         defer { if started { url.stopAccessingSecurityScopedResource() } }
         let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])

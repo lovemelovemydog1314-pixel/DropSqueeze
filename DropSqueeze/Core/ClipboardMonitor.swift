@@ -144,27 +144,46 @@ struct ClipboardCollectionBuffer {
     }
 }
 
+@MainActor
 final class ClipboardMonitor {
+    private final class TimerBox: @unchecked Sendable {
+        var timer: Timer?
+
+        deinit {
+            let timer = self.timer
+            if Thread.isMainThread {
+                timer?.invalidate()
+            } else if let timer {
+                DispatchQueue.main.async {
+                    timer.invalidate()
+                }
+            }
+        }
+    }
+
     static let processedPasteboardType = NSPasteboard.PasteboardType("com.muzi.dropsqueeze.processed")
 
     var onPayload: ((ClipboardPayload) -> Void)?
     var onChange: ((Int) -> Void)?
 
-    private var timer: Timer?
+    private let timerBox = TimerBox()
     private var lastChangeCount = NSPasteboard.general.changeCount
 
     func start() {
-        guard timer == nil else { return }
+        guard timerBox.timer == nil else { return }
         lastChangeCount = NSPasteboard.general.changeCount
-        timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-            self?.inspectPasteboard()
+        let timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.inspectPasteboard()
+            }
         }
-        timer?.tolerance = 0.1
+        timer.tolerance = 0.1
+        timerBox.timer = timer
     }
 
     func stop() {
-        timer?.invalidate()
-        timer = nil
+        timerBox.timer?.invalidate()
+        timerBox.timer = nil
     }
 
     private func inspectPasteboard() {

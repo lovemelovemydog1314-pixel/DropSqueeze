@@ -13,18 +13,26 @@ enum CompressionNotice {
 
 @MainActor
 final class CompressionNotificationController: NSObject, UNUserNotificationCenterDelegate {
-    private let center: UNUserNotificationCenter
+    private let center: UNUserNotificationCenter?
     private var authorizationTask: Task<Bool, Never>?
+    private var authorizationTaskID: UUID?
     var onUndoClipboardCompression: ((UUID) -> Void)?
 
-    init(center: UNUserNotificationCenter = .current()) {
-        self.center = center
+    init(center: UNUserNotificationCenter? = nil) {
+        if let center {
+            self.center = center
+        } else if Bundle.main.bundleURL.pathExtension == "app", Bundle.main.bundleIdentifier != nil {
+            self.center = UNUserNotificationCenter.current()
+        } else {
+            self.center = nil
+        }
         super.init()
-        center.delegate = self
+        self.center?.delegate = self
         registerNotificationActions()
     }
 
     private func registerNotificationActions() {
+        guard let center else { return }
         let undoAction = UNNotificationAction(
             identifier: CompressionNotificationIdentifiers.undoAction,
             title: L10n.tr("撤销"),
@@ -41,6 +49,7 @@ final class CompressionNotificationController: NSObject, UNUserNotificationCente
     }
 
     func post(_ notice: CompressionNotice) {
+        guard center != nil else { return }
         registerNotificationActions()
         let content = UNMutableNotificationContent()
         let identifier: String
@@ -102,17 +111,32 @@ final class CompressionNotificationController: NSObject, UNUserNotificationCente
     }
 
     private func addWhenAuthorized(_ request: UNNotificationRequest) async {
+        guard let center else { return }
         let settings = await center.notificationSettings()
         if settings.authorizationStatus == .notDetermined {
-            let task = authorizationTask ?? Task { [center] in
-                _ = try? await center.requestAuthorization(options: [.alert])
-                let updated = await center.notificationSettings()
-                return updated.authorizationStatus != .denied
-                    && updated.authorizationStatus != .notDetermined
+            let task: Task<Bool, Never>
+            let taskID: UUID
+            if let existing = authorizationTask, let existingID = authorizationTaskID {
+                task = existing
+                taskID = existingID
+            } else {
+                let newID = UUID()
+                let newTask = Task { [center] in
+                    _ = try? await center.requestAuthorization(options: [.alert])
+                    let updated = await center.notificationSettings()
+                    return updated.authorizationStatus != .denied
+                        && updated.authorizationStatus != .notDetermined
+                }
+                authorizationTask = newTask
+                authorizationTaskID = newID
+                task = newTask
+                taskID = newID
             }
-            authorizationTask = task
             let granted = await task.value
-            authorizationTask = nil
+            if authorizationTaskID == taskID {
+                authorizationTask = nil
+                authorizationTaskID = nil
+            }
             guard granted else { return }
         } else if settings.authorizationStatus == .denied {
             return

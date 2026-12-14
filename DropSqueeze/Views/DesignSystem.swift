@@ -4,9 +4,9 @@ import SwiftUI
 // MARK: - Design Tokens & Springs
 
 enum DesignTokens {
-    static let quickSpring: Animation = .spring(response: 0.24, dampingFraction: 0.82)
-    static let smoothSpring: Animation = .spring(response: 0.32, dampingFraction: 0.86)
-    static let bouncySpring: Animation = .spring(response: 0.36, dampingFraction: 0.72)
+    static let quickSpring: Animation = .spring(response: 0.20, dampingFraction: 0.88)
+    static let smoothSpring: Animation = .spring(response: 0.28, dampingFraction: 0.88)
+    static let bouncySpring: Animation = .spring(response: 0.30, dampingFraction: 0.82)
 
     private static func adaptive(dark: NSColor, light: NSColor) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
@@ -15,44 +15,68 @@ enum DesignTokens {
     }
 
     static let cardFill = adaptive(
-        dark: NSColor.white.withAlphaComponent(0.045),
-        light: NSColor.black.withAlphaComponent(0.035)
+        dark: NSColor.white.withAlphaComponent(0.065),
+        light: NSColor.black.withAlphaComponent(0.04)
     )
     static let cardElevatedFill = adaptive(
-        dark: NSColor.white.withAlphaComponent(0.065),
-        light: NSColor.black.withAlphaComponent(0.05)
+        dark: NSColor.white.withAlphaComponent(0.10),
+        light: NSColor.white.withAlphaComponent(0.82)
     )
     static let cardHoverFill = adaptive(
-        dark: NSColor.white.withAlphaComponent(0.085),
-        light: NSColor.black.withAlphaComponent(0.07)
+        dark: NSColor.white.withAlphaComponent(0.13),
+        light: NSColor.black.withAlphaComponent(0.075)
     )
     static let cardBorder = adaptive(
-        dark: NSColor.white.withAlphaComponent(0.09),
-        light: NSColor.black.withAlphaComponent(0.09)
+        dark: NSColor.white.withAlphaComponent(0.12),
+        light: NSColor.black.withAlphaComponent(0.10)
     )
     static let cardHoverBorder = adaptive(
-        dark: NSColor.white.withAlphaComponent(0.20),
-        light: NSColor.black.withAlphaComponent(0.18)
+        dark: NSColor.white.withAlphaComponent(0.26),
+        light: NSColor.black.withAlphaComponent(0.20)
     )
     static let controlFill = adaptive(
-        dark: NSColor.white.withAlphaComponent(0.07),
-        light: NSColor.black.withAlphaComponent(0.06)
+        dark: NSColor.white.withAlphaComponent(0.09),
+        light: NSColor.black.withAlphaComponent(0.065)
     )
     static let controlHoverFill = adaptive(
-        dark: NSColor.white.withAlphaComponent(0.13),
-        light: NSColor.black.withAlphaComponent(0.105)
+        dark: NSColor.white.withAlphaComponent(0.16),
+        light: NSColor.black.withAlphaComponent(0.115)
     )
     static let subtleDivider = adaptive(
-        dark: NSColor.white.withAlphaComponent(0.09),
+        dark: NSColor.white.withAlphaComponent(0.10),
         light: NSColor.black.withAlphaComponent(0.09)
     )
     static let panelTopBorder = adaptive(
-        dark: NSColor.white.withAlphaComponent(0.28),
-        light: NSColor.white.withAlphaComponent(0.75)
+        dark: NSColor.white.withAlphaComponent(0.24),
+        light: NSColor.white.withAlphaComponent(0.90)
     )
     static let panelBottomBorder = adaptive(
-        dark: NSColor.white.withAlphaComponent(0.08),
+        dark: NSColor.white.withAlphaComponent(0.07),
         light: NSColor.black.withAlphaComponent(0.12)
+    )
+    static let floatingTintFill = adaptive(
+        dark: NSColor(calibratedRed: 0.09, green: 0.095, blue: 0.115, alpha: 0.78),
+        light: NSColor(calibratedRed: 0.965, green: 0.97, blue: 0.985, alpha: 0.88)
+    )
+    static let floatingOuterStroke = adaptive(
+        dark: NSColor.black.withAlphaComponent(0.45),
+        light: NSColor.black.withAlphaComponent(0.14)
+    )
+    static let floatingSecondaryText = adaptive(
+        dark: NSColor.white.withAlphaComponent(0.68),
+        light: NSColor.black.withAlphaComponent(0.60)
+    )
+    static let floatingMutedText = adaptive(
+        dark: NSColor.white.withAlphaComponent(0.52),
+        light: NSColor.black.withAlphaComponent(0.48)
+    )
+    static let peekHandleIdleFill = adaptive(
+        dark: NSColor(calibratedRed: 0.08, green: 0.09, blue: 0.11, alpha: 0.62),
+        light: NSColor(calibratedRed: 0.12, green: 0.13, blue: 0.16, alpha: 0.52)
+    )
+    static let peekHandleHoverFill = adaptive(
+        dark: NSColor(calibratedRed: 0.08, green: 0.09, blue: 0.11, alpha: 0.90),
+        light: NSColor(calibratedRed: 0.10, green: 0.11, blue: 0.14, alpha: 0.88)
     )
     static let emerald = Color(red: 0.18, green: 0.78, blue: 0.45)
 
@@ -182,6 +206,7 @@ private struct SoftSurfaceButtonWrapper<Content: View>: View {
 
     @State private var isHovered = false
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         content()
@@ -216,10 +241,10 @@ private struct SoftSurfaceButtonWrapper<Content: View>: View {
                 y: 1
             )
             .brightness(prominent && isHovered && isEnabled ? 0.06 : 0)
-            .scaleEffect(isPressed ? 0.97 : 1.0)
+            .scaleEffect(isPressed && !reduceMotion ? 0.97 : 1.0)
             .opacity(isPressed ? 0.90 : (isEnabled ? 1.0 : 0.48))
-            .animation(DesignTokens.quickSpring, value: isPressed)
-            .animation(DesignTokens.quickSpring, value: isHovered)
+            .animation(reduceMotion ? nil : DesignTokens.quickSpring, value: isPressed)
+            .animation(reduceMotion ? nil : DesignTokens.quickSpring, value: isHovered)
             .onHover { hovering in
                 isHovered = hovering
             }
@@ -293,28 +318,34 @@ private struct IconCircleButtonWrapper<Content: View>: View {
 
     @State private var isHovered = false
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         content()
-            .foregroundStyle(destructive && isHovered && isEnabled ? Color.red : Color.secondary)
+            .foregroundStyle(foregroundColor)
             .frame(width: size, height: size)
             .background(fillColor, in: Circle())
             .overlay(
                 Circle()
                     .strokeBorder(
                         isHovered && isEnabled
-                            ? (destructive ? Color.red.opacity(0.28) : DesignTokens.cardHoverBorder)
-                            : DesignTokens.cardBorder.opacity(0.6),
+                            ? (destructive ? Color.red.opacity(0.32) : DesignTokens.cardHoverBorder)
+                            : DesignTokens.cardBorder.opacity(0.7),
                         lineWidth: 0.75
                     )
             )
-            .scaleEffect(isPressed ? 0.92 : 1.0)
+            .scaleEffect(isPressed && !reduceMotion ? 0.93 : 1.0)
             .opacity(isEnabled ? 1.0 : 0.45)
-            .animation(DesignTokens.quickSpring, value: isPressed)
-            .animation(DesignTokens.quickSpring, value: isHovered)
+            .animation(reduceMotion ? nil : DesignTokens.quickSpring, value: isPressed)
+            .animation(reduceMotion ? nil : DesignTokens.quickSpring, value: isHovered)
             .onHover { hovering in
                 isHovered = hovering
             }
+    }
+
+    private var foregroundColor: Color {
+        guard isHovered && isEnabled else { return .secondary }
+        return destructive ? .red : .primary
     }
 
     private var fillColor: Color {
@@ -523,7 +554,54 @@ extension View {
     }
 }
 
-// MARK: - Glassmorphic Panel Style
+// MARK: - Glassmorphic & Floating Surface Styles
+
+struct FloatingSurfaceModifier: ViewModifier {
+    var cornerRadius: CGFloat = 16
+    var accentColor: Color = .accentColor
+    var isHighlighted: Bool = false
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        content
+            .background {
+                ZStack {
+                    shape.fill(.regularMaterial)
+                    shape.fill(DesignTokens.floatingTintFill)
+                    if isHighlighted {
+                        shape.fill(
+                            RadialGradient(
+                                colors: [accentColor.opacity(0.20), accentColor.opacity(0.04)],
+                                center: .center,
+                                startRadius: 12,
+                                endRadius: 210
+                            )
+                        )
+                    }
+                }
+            }
+            .overlay {
+                shape
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                isHighlighted ? accentColor : DesignTokens.panelTopBorder,
+                                isHighlighted ? accentColor.opacity(0.55) : DesignTokens.panelBottomBorder
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: isHighlighted ? 1.5 : 1.0
+                    )
+            }
+            .overlay {
+                shape
+                    .stroke(DesignTokens.floatingOuterStroke, lineWidth: 0.5)
+            }
+            .shadow(color: Color.black.opacity(0.26), radius: 14, y: 6)
+            .shadow(color: Color.black.opacity(0.12), radius: 3, y: 1)
+    }
+}
 
 struct GlassPanelModifier: ViewModifier {
     var cornerRadius: CGFloat = 14
@@ -531,13 +609,20 @@ struct GlassPanelModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .background {
+                ZStack {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(.regularMaterial)
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(DesignTokens.floatingTintFill)
+                }
+            }
             .overlay {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .strokeBorder(
                         LinearGradient(
                             colors: [
-                                DesignTokens.panelTopBorder.opacity(isProminent ? 1.0 : 0.78),
+                                DesignTokens.panelTopBorder.opacity(isProminent ? 1.0 : 0.85),
                                 DesignTokens.panelBottomBorder
                             ],
                             startPoint: .top,
@@ -550,6 +635,18 @@ struct GlassPanelModifier: ViewModifier {
 }
 
 extension View {
+    func floatingSurface(
+        cornerRadius: CGFloat = 16,
+        accentColor: Color = .accentColor,
+        isHighlighted: Bool = false
+    ) -> some View {
+        modifier(FloatingSurfaceModifier(
+            cornerRadius: cornerRadius,
+            accentColor: accentColor,
+            isHighlighted: isHighlighted
+        ))
+    }
+
     func glassPanel(cornerRadius: CGFloat = 14, isProminent: Bool = false) -> some View {
         modifier(GlassPanelModifier(cornerRadius: cornerRadius, isProminent: isProminent))
     }
@@ -683,8 +780,8 @@ struct MetricCounterCard: View {
                 .lineLimit(1)
             if let subtitle {
                 Text(subtitle)
-                    .font(.system(size: 9))
-                    .foregroundStyle(.tertiary)
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
         }

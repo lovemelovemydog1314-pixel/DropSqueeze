@@ -5,9 +5,15 @@ import UniformTypeIdentifiers
 
 struct MenuBarView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject private var purchaseManager: PurchaseManager
     @ObservedObject private var l10n = LocalizationManager.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selectedTab = 0
+
+    init(model: AppModel) {
+        self.model = model
+        self._purchaseManager = ObservedObject(wrappedValue: model.purchaseManager)
+    }
 
     private var tabItems: [MatchedTabItem] {
         [
@@ -67,18 +73,18 @@ struct MenuBarView: View {
                 HStack(spacing: 6) {
                     Text("DropSqueeze")
                         .font(.system(size: 14, weight: .bold))
-                    if model.purchaseManager.isPro {
+                    if purchaseManager.isPro {
                         StatusBadge(title: "PRO", systemImage: "sparkles", color: .accentColor)
                     }
                 }
-                Text(model.purchaseManager.isPro ? L10n.tr("极速静默媒体压缩") : L10n.tr("每日免费额度生效中"))
+                Text(purchaseManager.isPro ? L10n.tr("极速静默媒体压缩") : L10n.tr("每日免费额度生效中"))
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
             }
 
             Spacer()
 
-            if !model.purchaseManager.isPro {
+            if !purchaseManager.isPro {
                 Button {
                     model.requestPro(for: .general)
                 } label: {
@@ -263,8 +269,8 @@ struct MenuBarView: View {
                 if !model.purchaseManager.isPro {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(L10n.tr("自动额度：图 %d/15 · 视 %d/3", model.automaticImageCountToday, model.automaticVideoCountToday))
-                            .font(.system(size: 10))
-                            .foregroundStyle(.tertiary)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
                             .lineLimit(1)
 
                         HStack(spacing: 4) {
@@ -405,7 +411,7 @@ struct MenuBarView: View {
                         .foregroundStyle(.primary)
                     Image(systemName: "chevron.down")
                         .font(.system(size: 7.5, weight: .bold))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                 }
             }
             .menuStyle(.borderlessButton)
@@ -531,7 +537,7 @@ struct MenuBarView: View {
                 } else {
                     Text(L10n.tr("在设置中选择自动监控的截图文件夹"))
                         .font(.system(size: 10))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
             }
@@ -589,7 +595,7 @@ struct MenuBarView: View {
                             .truncationMode(.middle)
                         Spacer(minLength: 4)
                         Text(L10n.tr(job.state.title))
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(.secondary)
                             .help(job.localizedDetail?() ?? L10n.tr(job.detail ?? ""))
                         Menu {
                             Button(L10n.tr("使用当前设置")) {
@@ -670,8 +676,8 @@ struct MenuBarView: View {
                     .foregroundStyle(.secondary)
                 Spacer()
                 Text(L10n.tr("保留最近 10 项"))
-                    .font(.system(size: 9))
-                    .foregroundStyle(.tertiary)
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(.secondary)
             }
 
             VStack(spacing: 5) {
@@ -700,9 +706,9 @@ struct MenuBarView: View {
                     .font(.system(size: 11, weight: .medium))
                     .lineLimit(1)
                 Text("\(model.formattedSize(item.originalBytes)) → \(model.formattedSize(item.resultBytes))")
-                    .font(.system(size: 9))
+                    .font(.system(size: 9.5, weight: .medium, design: .rounded))
                     .monospacedDigit()
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
             }
 
             Spacer(minLength: 6)
@@ -776,6 +782,36 @@ struct MenuBarView: View {
             }
 
             Spacer()
+
+            #if DEBUG
+            if !PurchaseManager.isRunningUnderTests {
+                Button {
+                    purchaseManager.isDebugProOverrideEnabled.toggle()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "hammer.fill")
+                            .font(.system(size: 8.5, weight: .semibold))
+                        Text("Debug Pro")
+                            .font(.system(size: 9.5, weight: .semibold))
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .foregroundStyle(purchaseManager.isDebugProOverrideEnabled ? Color.orange : Color.secondary)
+                    .background(
+                        purchaseManager.isDebugProOverrideEnabled ? Color.orange.opacity(0.14) : DesignTokens.controlFill,
+                        in: Capsule()
+                    )
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(
+                                purchaseManager.isDebugProOverrideEnabled ? Color.orange.opacity(0.45) : DesignTokens.cardBorder,
+                                lineWidth: 0.75
+                            )
+                    )
+                }
+                .buttonStyle(.tactile)
+            }
+            #endif
 
             Button {
                 NSApp.terminate(nil)
@@ -970,15 +1006,24 @@ struct VideoQuickEditView: View {
         .animation(DesignTokens.smoothSpring, value: durationSeconds >= VideoTrimRange.minimumDuration)
         .onReceive(NotificationCenter.default.publisher(for: .videoQuickEditWindowWillClose)) { notification in
             if let closedWindow = notification.object as? NSWindow, closedWindow === hostWindow {
+                videoLoadTask?.cancel()
+                videoLoadTask = nil
                 player?.pause()
             }
         }
         .onDisappear {
             videoLoadTask?.cancel()
+            videoLoadTask = nil
             if isProcessing { cancellation.cancel() }
             player?.pause()
-            if sourceAccessActive { sourceURL?.stopAccessingSecurityScopedResource() }
-            if outputDirectoryAccessActive { selectedOutputDirectory?.stopAccessingSecurityScopedResource() }
+            if sourceAccessActive {
+                sourceURL?.stopAccessingSecurityScopedResource()
+                sourceAccessActive = false
+            }
+            if outputDirectoryAccessActive {
+                selectedOutputDirectory?.stopAccessingSecurityScopedResource()
+                outputDirectoryAccessActive = false
+            }
         }
     }
 
@@ -1421,9 +1466,13 @@ struct VideoQuickEditView: View {
             } else {
                 url = nil
             }
-            guard let url else { return }
+            guard let url, url.isFileURL else { return }
+            let resolvedURL = (url as NSURL).isFileReferenceURL()
+                ? ((url as NSURL).filePathURL ?? url)
+                : url
             DispatchQueue.main.async {
-                self.loadVideo(from: url)
+                guard !self.isProcessing else { return }
+                self.loadVideo(from: resolvedURL)
             }
         }
         return true
@@ -1467,6 +1516,11 @@ struct VideoQuickEditView: View {
     }
 
     private func chooseOutputDirectory() {
+        Task { _ = await chooseOutputDirectoryAsync() }
+    }
+
+    @MainActor
+    private func chooseOutputDirectoryAsync() async -> URL? {
         let panel = NSOpenPanel()
         panel.title = L10n.tr("选择轻编辑结果的保存文件夹")
         panel.prompt = L10n.tr("保存到此文件夹")
@@ -1474,22 +1528,28 @@ struct VideoQuickEditView: View {
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
         panel.directoryURL = selectedOutputDirectory ?? model.outputFolderURL
-        let applySelection: (URL) -> Void = { url in
+        let applySelection: (URL) -> URL = { url in
             if outputDirectoryAccessActive { selectedOutputDirectory?.stopAccessingSecurityScopedResource() }
             selectedOutputDirectory = url
             outputDirectoryAccessActive = url.startAccessingSecurityScopedResource()
+            return url
         }
         if let hostWindow {
-            panel.beginSheetModal(for: hostWindow) { response in
-                guard response == .OK, let url = panel.url else { return }
-                Task { @MainActor in
-                    applySelection(url)
+            return await withCheckedContinuation { continuation in
+                panel.beginSheetModal(for: hostWindow) { response in
+                    guard response == .OK, let url = panel.url else {
+                        continuation.resume(returning: nil)
+                        return
+                    }
+                    Task { @MainActor in
+                        continuation.resume(returning: applySelection(url))
+                    }
                 }
             }
         } else {
             NSApp.activate(ignoringOtherApps: true)
-            guard panel.runModal() == .OK, let url = panel.url else { return }
-            applySelection(url)
+            guard panel.runModal() == .OK, let url = panel.url else { return nil }
+            return applySelection(url)
         }
     }
 
@@ -1507,7 +1567,7 @@ struct VideoQuickEditView: View {
         if selectedOutputDirectory == nil,
            model.outputFolderURL == nil,
            !FileManager.default.isWritableFile(atPath: sourceURL.deletingLastPathComponent().path) {
-            chooseOutputDirectory()
+            _ = await chooseOutputDirectoryAsync()
             guard selectedOutputDirectory != nil else { return }
         }
         isProcessing = true

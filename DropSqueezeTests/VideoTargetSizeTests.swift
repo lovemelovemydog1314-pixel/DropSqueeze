@@ -1996,6 +1996,49 @@ final class VideoTargetSizeTests: XCTestCase {
         wait(for: [finished], timeout: 30)
         guard writer.status == .completed else { throw writer.error ?? VideoFixtureError.cannotFinishWriting }
     }
+
+    func testVideoEncodingPlannerClampsExtremeBitratesAndEnforcesMonoBelow64Kbps() {
+        let profile = VideoSourceProfile(
+            url: URL(fileURLWithPath: "/tmp/corrupt.mp4"),
+            fileSizeBytes: 2_000_000,
+            durationSeconds: 0.3,
+            effectiveDurationSeconds: 0.3,
+            naturalSize: CGSize(width: 1920, height: 1080),
+            orientedSize: CGSize(width: 1920, height: 1080),
+            preferredTransform: .identity,
+            nominalFrameRate: 30,
+            sourceVideoBitrate: 5_000_000,
+            sourceCodec: .h264,
+            isHDR: false,
+            colorPrimaries: nil,
+            transferFunction: nil,
+            yCbCrMatrix: nil,
+            hasAudio: true,
+            audioChannelCount: 2,
+            sourceAudioBitrate: 32_000,
+            isLikelyScreenRecording: false
+        )
+
+        let plan = VideoEncodingPlanner.plan(
+            source: profile,
+            preset: .share25MB,
+            codecPreference: .h264,
+            bitrateTarget: .automatic,
+            maximumFrameRate: .original,
+            includesAudio: true,
+            strictFileLengthLimit: 5_000_000_000,
+            requiresSmallerOutput: true
+        )
+
+        XCTAssertEqual(plan.audioChannels, 1)
+        if case .targetBitrate(let bps, _) = plan.rateControl {
+            XCTAssertLessThanOrEqual(bps, 200_000_000)
+            XCTAssertLessThanOrEqual(bps, Int(Int32.max))
+            XCTAssertLessThanOrEqual(bps, 4_500_000)
+        } else {
+            XCTFail("Expected targetBitrate rateControl for strictFileLengthLimit")
+        }
+    }
 }
 
 private final class WatcherDeliveryRecorder: @unchecked Sendable {

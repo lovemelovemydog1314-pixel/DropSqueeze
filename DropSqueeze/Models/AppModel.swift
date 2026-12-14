@@ -163,12 +163,87 @@ struct HistoryItem: Codable, Identifiable {
         self.outputDetails = outputDetails
     }
 
+    private init(
+        id: UUID,
+        name: String,
+        kind: Kind,
+        originalBytes: Int64,
+        resultBytes: Int64,
+        date: Date,
+        sourcePath: String?,
+        outputPath: String?,
+        sourceBookmarkData: Data?,
+        outputBookmarkData: Data?,
+        sourceDetails: MediaTechnicalDetails?,
+        outputDetails: MediaTechnicalDetails?
+    ) {
+        self.id = id
+        self.name = name
+        self.kind = kind
+        self.originalBytes = originalBytes
+        self.resultBytes = resultBytes
+        self.date = date
+        self.sourcePath = sourcePath
+        self.outputPath = outputPath
+        self.sourceBookmarkData = sourceBookmarkData
+        self.outputBookmarkData = outputBookmarkData
+        self.sourceDetails = sourceDetails
+        self.outputDetails = outputDetails
+    }
+
+    func updatingOutput(
+        outputURL: URL,
+        resultBytes: Int64,
+        outputDetails: MediaTechnicalDetails? = nil
+    ) -> HistoryItem {
+        HistoryItem(
+            id: id,
+            name: name,
+            kind: kind,
+            originalBytes: originalBytes,
+            resultBytes: resultBytes,
+            date: date,
+            sourcePath: sourcePath,
+            outputPath: outputURL.path,
+            sourceBookmarkData: sourceBookmarkData,
+            outputBookmarkData: Self.makeBookmark(for: outputURL),
+            sourceDetails: sourceDetails,
+            outputDetails: outputDetails ?? self.outputDetails
+        )
+    }
+
     var resolvedSourceURL: URL? {
-        Self.resolveBookmark(sourceBookmarkData) ?? sourcePath.map { URL(fileURLWithPath: $0) }
+        Self.resolveURL(bookmarkData: sourceBookmarkData, fallbackPath: sourcePath)
     }
 
     var resolvedOutputURL: URL? {
-        Self.resolveBookmark(outputBookmarkData) ?? outputPath.map { URL(fileURLWithPath: $0) }
+        Self.resolveURL(bookmarkData: outputBookmarkData, fallbackPath: outputPath)
+    }
+
+    static func isTrashedURL(_ url: URL) -> Bool {
+        let components = url.standardizedFileURL.pathComponents
+        if components.contains(".Trash") || components.contains(".Trashes") {
+            return true
+        }
+        var relationship: FileManager.URLRelationship = .other
+        if (try? FileManager.default.getRelationship(
+            &relationship,
+            of: .trashDirectory,
+            in: .userDomainMask,
+            toItemAt: url
+        )) != nil, relationship == .contains {
+            return true
+        }
+        return false
+    }
+
+    private static func resolveURL(bookmarkData: Data?, fallbackPath: String?) -> URL? {
+        if let bookmarkData, let resolved = resolveBookmark(bookmarkData) {
+            return isTrashedURL(resolved) ? nil : resolved
+        }
+        guard let fallbackPath else { return nil }
+        let url = URL(fileURLWithPath: fallbackPath)
+        return isTrashedURL(url) ? nil : url
     }
 
     private static func makeBookmark(for url: URL?) -> Data? {
@@ -229,6 +304,7 @@ private struct DropShelfUndoRecord {
 private struct DropShelfSourceAccess {
     let sourceURL: URL
     let securityScopeURL: URL
+    var parentScopeURL: URL? = nil
 }
 
 private struct ManualQueueItem {
@@ -287,16 +363,16 @@ enum BatchMediaFileScanner {
                         if results.count >= maximumFiles { break }
                         guard isSupported(fileURL, within: url),
                               seenPaths.insert(fileURL.standardizedFileURL.path).inserted else { continue }
-                        let rootComponents = url.standardizedFileURL.pathComponents
-                        let fileDirComponents = fileURL.deletingLastPathComponent().standardizedFileURL.pathComponents
+                        let rootComponents = url.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+                        let fileDirComponents = fileURL.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.pathComponents
                         let relativeComponents = fileDirComponents.dropFirst(rootComponents.count)
                         if relativeComponents.first == "Compressed" { continue }
                         let relativeSubdir = relativeComponents.joined(separator: "/")
-                        results.append(DroppedMediaFile(url: fileURL, securityScopeURL: url, relativeSubdirectory: relativeSubdir))
+                        results.append(DroppedMediaFile(url: fileURL, securityScopeURL: rawURL, relativeSubdirectory: relativeSubdir))
                     }
                 }
             } else if isSupported(url), seenPaths.insert(url.standardizedFileURL.path).inserted {
-                results.append(DroppedMediaFile(url: url, securityScopeURL: url))
+                results.append(DroppedMediaFile(url: url, securityScopeURL: rawURL))
             }
             if results.count >= maximumFiles { break }
         }
@@ -374,6 +450,7 @@ struct CompressionQueueJob: Identifiable {
     var finishedAt: Date?
     var profileIdentifier = CompressionProfileReference.currentIdentifier
     var profileOverride: SavedCompressionProfile?
+    var customOutputDirectory: URL? = nil
 }
 
 private struct ManualQueueBatch {
@@ -485,9 +562,11 @@ final class AppModel: ObservableObject {
     @Published var latestRecognizedText: String?
     @Published var toggleDropZoneHotkeyConflict = false
     @Published var compressClipboardHotkeyConflict = false
+    @Published private(set) var cacheSizeBytes: Int64 = 0
 
     let settings = RulesSettings()
     let purchaseManager = PurchaseManager()
+    let cacheManager = CacheManager()
 
     var showDropZoneHandler: (() -> Void)?
     var hideDropZoneHandler: (() -> Void)?
@@ -637,6 +716,13 @@ final class AppModel: ObservableObject {
     func start() {
         guard !didStart else { return }
         didStart = true
+        _ = cacheManager.prune(
+            policy: settings.cacheRetentionPolicy,
+            maxBytes: settings.cacheMaxSizeMB.bytes,
+            protectedURLs: activeShelfProtectedURLs,
+            clearUndoBackups: true
+        )
+        refreshCacheSize()
         purchaseManager.start()
         Task { [weak self] in
             guard let self else { return }
@@ -650,6 +736,9 @@ final class AppModel: ObservableObject {
     func stop() {
         didStart = false
         isAutomationActive = false
+        stopManualQueue()
+        activeVideoCancellation?.cancel()
+        shelfRecompressGeneration = UUID()
         shelfRecompressTask?.cancel()
         shelfRecompressTask = nil
         clearAllDropShelfUndoBackups()
@@ -659,6 +748,13 @@ final class AppModel: ObservableObject {
         clearRecognizedText()
         clipboardMonitor.stop()
         stopAllFolderWatchers()
+        _ = cacheManager.prune(
+            policy: settings.cacheRetentionPolicy,
+            maxBytes: settings.cacheMaxSizeMB.bytes,
+            protectedURLs: [],
+            clearUndoBackups: true,
+            clearAllShelfOnQuit: settings.cacheRetentionPolicy == .onQuit
+        )
     }
 
     func setClipboardMonitoringEnabled(_ enabled: Bool) {
@@ -728,17 +824,19 @@ final class AppModel: ObservableObject {
         setStatus("已应用预设：%@", .localized(scenario.title))
     }
 
-    func applySavedProfile(_ profile: SavedCompressionProfile) {
+    @discardableResult
+    func applySavedProfile(_ profile: SavedCompressionProfile) -> Bool {
         if let feature = profile.requiredProFeature, !purchaseManager.isPro {
             requestPro(for: .feature(feature))
-            return
+            return false
         }
         if let type = profile.imageFileOutputFormat.typeIdentifier, !ImageCompressor.encodingAvailable(for: type) {
             statusMessage = "当前 macOS 无法编码为此预设的图片格式"
-            return
+            return false
         }
         settings.apply(profile)
         setStatus("已应用配置：%@", .text(profile.name))
+        return true
     }
 
     func setImageFileOutputFormat(_ format: ImageFileOutputFormat) {
@@ -935,7 +1033,7 @@ final class AppModel: ObservableObject {
         let queueItems = validURLs.map { file in
             let id = UUID()
             let structuredOutputDir: URL?
-            if settings.preserveFolderStructure, let rel = file.relativeSubdirectory {
+            if !settings.replaceOriginalByDefault, settings.preserveFolderStructure, let rel = file.relativeSubdirectory {
                 let rootDir: URL
                 if let outputFolderURL {
                     rootDir = outputFolderURL.appendingPathComponent(file.securityScopeURL.lastPathComponent + "_compressed", isDirectory: true)
@@ -952,7 +1050,8 @@ final class AppModel: ObservableObject {
                 securityScopeURL: file.securityScopeURL,
                 state: .queued,
                 profileIdentifier: CompressionProfileReference.currentIdentifier,
-                profileOverride: overrideProfile
+                profileOverride: overrideProfile,
+                customOutputDirectory: structuredOutputDir
             ))
             return ManualQueueItem(
                 id: id,
@@ -1055,7 +1154,8 @@ final class AppModel: ObservableObject {
             batchID: batchID,
             url: job.url,
             securityScopeURL: job.securityScopeURL,
-            profileOverride: job.profileOverride
+            profileOverride: job.profileOverride,
+            customOutputDirectory: job.customOutputDirectory
         ))
         updateQueueJob(id) {
             $0.state = .queued
@@ -1352,7 +1452,90 @@ final class AppModel: ObservableObject {
         history = []
         clearRecognizedText()
         defaults.removeObject(forKey: historyKey)
+        pruneCaches()
         statusMessage = "本地压缩历史已清除"
+    }
+
+    private var activeShelfProtectedURLs: Set<URL> {
+        Set(dropShelfItems.compactMap(\.resolvedOutputURL))
+    }
+
+    func refreshCacheSize() {
+        let manager = cacheManager
+        Task.detached(priority: .utility) {
+            let bytes = manager.totalCacheBytes()
+            await MainActor.run { [weak self] in
+                self?.cacheSizeBytes = bytes
+            }
+        }
+    }
+
+    func pruneCaches(clearUndoBackups: Bool = false) {
+        let manager = cacheManager
+        let policy = settings.cacheRetentionPolicy
+        let maxBytes = settings.cacheMaxSizeMB.bytes
+        let protected = activeShelfProtectedURLs
+        Task.detached(priority: .utility) {
+            _ = manager.prune(
+                policy: policy,
+                maxBytes: maxBytes,
+                protectedURLs: protected,
+                clearUndoBackups: clearUndoBackups
+            )
+            let remaining = manager.totalCacheBytes()
+            await MainActor.run { [weak self] in
+                self?.cacheSizeBytes = remaining
+            }
+        }
+    }
+
+    func setCacheRetentionPolicy(_ policy: CacheRetentionPolicy) {
+        settings.setCacheRetentionPolicy(policy)
+        pruneCaches()
+    }
+
+    func setCacheMaxSizeMB(_ limit: CacheSizeLimit) {
+        settings.setCacheMaxSizeMB(limit)
+        pruneCaches()
+    }
+
+    func clearAllCaches() {
+        shelfRecompressGeneration = UUID()
+        activeVideoCancellation?.cancel()
+        shelfRecompressTask?.cancel()
+        shelfRecompressTask = nil
+        isRecompressingShelf = false
+        dropShelfUndoRecords.removeAll()
+
+        let manager = cacheManager
+        let removedShelfItems = dropShelfItems.filter { item in
+            guard let outputURL = item.resolvedOutputURL else { return false }
+            return manager.isInsideShelfStaging(outputURL)
+        }
+        if !removedShelfItems.isEmpty {
+            let removedIDs = Set(removedShelfItems.map(\.id))
+            replacedShelfItemIDs.subtract(removedIDs)
+            for id in removedIDs {
+                dropShelfSourceAccess.removeValue(forKey: id)
+            }
+            dropShelfItems.removeAll { removedIDs.contains($0.id) }
+        }
+
+        let protected = activeShelfProtectedURLs
+        let includeActiveTemp = !isProcessing && !isManualQueueRunning
+        Task.detached(priority: .utility) {
+            let freed = manager.clearAllCaches(protectedURLs: protected, includeActiveTempEntries: includeActiveTemp)
+            let remaining = manager.totalCacheBytes()
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.cacheSizeBytes = remaining
+                if freed > 0 {
+                    self.setStatus("已清理缓存，释放 %@", .text(self.formattedSize(freed)))
+                } else {
+                    self.statusMessage = "临时缓存已清空"
+                }
+            }
+        }
     }
 
     func copyLatestRecognizedText() {
@@ -1504,27 +1687,28 @@ final class AppModel: ObservableObject {
     }
 
     func clearDropShelf() {
+        shelfRecompressGeneration = UUID()
+        activeVideoCancellation?.cancel()
         shelfRecompressTask?.cancel()
         shelfRecompressTask = nil
         isRecompressingShelf = false
         clearAllDropShelfUndoBackups()
         dropShelfSourceAccess.removeAll()
+        let stagingOutputs = dropShelfItems.compactMap(\.resolvedOutputURL).filter { cacheManager.isInsideShelfStaging($0) }
         dropShelfItems.removeAll()
         clearDropZoneNotice()
+        for url in stagingOutputs {
+            try? FileManager.default.removeItem(at: url)
+        }
+        pruneCaches()
     }
 
     private var dropShelfStagingDirectory: URL? {
-        guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
-        let dir = caches.appendingPathComponent("DropSqueezeShelf", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
+        cacheManager.ensureShelfStagingDirectory()
     }
 
     private var dropShelfUndoDirectory: URL? {
-        guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
-        let dir = caches.appendingPathComponent("DropSqueezeUndo", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
+        cacheManager.ensureUndoBackupDirectory()
     }
 
     private func showDropZoneNotice(_ message: String) {
@@ -1551,6 +1735,10 @@ final class AppModel: ObservableObject {
         clearDropShelfUndoBackup(for: item.id)
         dropShelfSourceAccess.removeValue(forKey: item.id)
         dropShelfItems.removeAll { $0.id == item.id }
+        if let outputURL = item.resolvedOutputURL, cacheManager.isInsideShelfStaging(outputURL) {
+            try? FileManager.default.removeItem(at: outputURL)
+        }
+        refreshCacheSize()
     }
 
     @discardableResult
@@ -1648,7 +1836,7 @@ final class AppModel: ObservableObject {
     }
 
     func applySavedProfileAndRecompressIfNeeded(_ profile: SavedCompressionProfile) {
-        applySavedProfile(profile)
+        guard applySavedProfile(profile) else { return }
         recompressShelfWithCurrentSettings()
     }
 
@@ -1664,27 +1852,22 @@ final class AppModel: ObservableObject {
 
     func recompressShelfWithCurrentSettings() {
         guard !dropShelfItems.isEmpty, !isManualQueueRunning else { return }
-        shelfRecompressTask?.cancel()
+        let previousTask = shelfRecompressTask
+        previousTask?.cancel()
+        activeVideoCancellation?.cancel()
         let generation = UUID()
         shelfRecompressGeneration = generation
-        let snapshot = dropShelfItems
 
         shelfRecompressTask = Task { [weak self] in
+            await previousTask?.value
             guard let self else { return }
+            guard !Task.isCancelled, self.shelfRecompressGeneration == generation else { return }
             self.isRecompressingShelf = true
             defer {
                 if self.shelfRecompressGeneration == generation {
                     self.isRecompressingShelf = false
                 }
             }
-
-            // If any items already replaced their source files, restore originals silently first
-            // so switching modes always re-encodes from the un-degraded original source.
-            let replacedToRestore = snapshot.filter { self.canUndoReplace($0) }
-            if !replacedToRestore.isEmpty {
-                await self.undoReplaceOriginal(for: replacedToRestore, silent: true)
-            }
-            guard !Task.isCancelled, self.shelfRecompressGeneration == generation else { return }
 
             let currentItems = self.dropShelfItems
             for (index, item) in currentItems.enumerated() {
@@ -1693,6 +1876,36 @@ final class AppModel: ObservableObject {
                 guard let sourceURL = sourceAccess?.sourceURL ?? item.resolvedSourceURL else { continue }
                 let scopeURL = sourceAccess?.securityScopeURL ?? sourceURL
                 let oldOutputURL = item.resolvedOutputURL
+
+                if let existingUndo = self.dropShelfUndoRecords[item.id],
+                   FileManager.default.fileExists(atPath: existingUndo.backupURL.path) {
+                    let result = await self.processFile(
+                        sourceURL,
+                        source: .manualDrop,
+                        reportStatus: true,
+                        notifyOnSuccess: false,
+                        securityScopeURL: scopeURL,
+                        customOutputDirectory: self.dropShelfStagingDirectory,
+                        replaceShelfItemID: item.id,
+                        preserveShelfOrderIndex: index,
+                        suppressShelfAutoReplace: true,
+                        overrideInputURL: existingUndo.backupURL,
+                        shouldStart: { self.shelfRecompressGeneration == generation }
+                    )
+                    guard !Task.isCancelled, self.shelfRecompressGeneration == generation else { break }
+
+                    if let outcome = result.outcome {
+                        await self.applyRecompressedOutputToReplacedItem(
+                            itemID: item.id,
+                            newOutputURL: outcome.outputURL,
+                            existingUndo: existingUndo,
+                            scopeURL: scopeURL
+                        )
+                    } else if case .unchanged = result {
+                        await self.undoReplaceOriginal(for: [item], silent: true)
+                    }
+                    continue
+                }
 
                 let result = await self.processFile(
                     sourceURL,
@@ -1719,9 +1932,122 @@ final class AppModel: ObservableObject {
 
             guard !Task.isCancelled, self.shelfRecompressGeneration == generation else { return }
             if self.settings.replaceOriginalByDefault {
-                await self.autoReplaceShelfItemsIfWritable(self.dropShelfItems)
+                let pendingReplace = self.dropShelfItems.filter { !self.replacedShelfItemIDs.contains($0.id) }
+                if !pendingReplace.isEmpty {
+                    await self.autoReplaceShelfItemsIfWritable(pendingReplace)
+                }
             }
             self.playCompletionFeedback()
+        }
+    }
+
+    private func applyRecompressedOutputToReplacedItem(
+        itemID: UUID,
+        newOutputURL: URL,
+        existingUndo: DropShelfUndoRecord,
+        scopeURL: URL
+    ) async {
+        let sourceURL = existingUndo.sourceURL
+        let parentScopeURL = dropShelfSourceAccess[itemID]?.parentScopeURL
+        let startedParentScope = parentScopeURL?.startAccessingSecurityScopedResource() ?? false
+        let startedScope = scopeURL.startAccessingSecurityScopedResource()
+        let startedSource = sourceURL.standardizedFileURL == scopeURL.standardizedFileURL ? false : sourceURL.startAccessingSecurityScopedResource()
+        let startedOldReplaced = existingUndo.replacedOutputURL.standardizedFileURL == sourceURL.standardizedFileURL
+            ? false
+            : existingUndo.replacedOutputURL.startAccessingSecurityScopedResource()
+        defer {
+            if startedOldReplaced { existingUndo.replacedOutputURL.stopAccessingSecurityScopedResource() }
+            if startedSource { sourceURL.stopAccessingSecurityScopedResource() }
+            if startedScope { scopeURL.stopAccessingSecurityScopedResource() }
+            if startedParentScope { parentScopeURL?.stopAccessingSecurityScopedResource() }
+        }
+
+        let sameExtension = sourceURL.pathExtension.caseInsensitiveCompare(newOutputURL.pathExtension) == .orderedSame
+        if sameExtension {
+            let parentWritable = FileManager.default.isWritableFile(atPath: sourceURL.deletingLastPathComponent().path)
+            var didReplace = false
+            if parentWritable {
+                if !FileManager.default.fileExists(atPath: sourceURL.path) {
+                    if (try? FileManager.default.moveItem(at: newOutputURL, to: sourceURL)) != nil {
+                        didReplace = true
+                    }
+                } else if (try? FileManager.default.replaceItemAt(sourceURL, withItemAt: newOutputURL)) != nil {
+                    didReplace = true
+                }
+            }
+            if !didReplace && FileManager.default.isWritableFile(atPath: sourceURL.path) {
+                do {
+                    try Self.overwriteFileInPlace(target: sourceURL, withContentsOf: newOutputURL)
+                    try? FileManager.default.removeItem(at: newOutputURL)
+                    didReplace = true
+                } catch {
+                    try? Self.overwriteFileInPlace(target: sourceURL, withContentsOf: existingUndo.backupURL)
+                    didReplace = false
+                }
+            }
+            guard didReplace else { return }
+            if existingUndo.originalExtensionChanged,
+               existingUndo.replacedOutputURL.standardizedFileURL != sourceURL.standardizedFileURL {
+                try? FileManager.default.removeItem(at: existingUndo.replacedOutputURL)
+            }
+            registerGeneratedOutput(sourceURL)
+            dropShelfUndoRecords[itemID] = DropShelfUndoRecord(
+                sourceURL: sourceURL,
+                backupURL: existingUndo.backupURL,
+                replacedOutputURL: sourceURL,
+                originalExtensionChanged: false
+            )
+            replacedShelfItemIDs.insert(itemID)
+            updateItemOutputReference(itemID: itemID, newOutputURL: sourceURL)
+        } else {
+            let parentDir = sourceURL.deletingLastPathComponent()
+            guard FileManager.default.isWritableFile(atPath: parentDir.path) else { return }
+            let targetStem = sourceURL.deletingPathExtension().lastPathComponent
+            let newExt = newOutputURL.pathExtension
+            let preferredTarget = parentDir.appendingPathComponent("\(targetStem).\(newExt)")
+            let canReplacePreferred = existingUndo.originalExtensionChanged
+                && existingUndo.replacedOutputURL.standardizedFileURL == preferredTarget.standardizedFileURL
+
+            do {
+                let finalURL: URL
+                if newOutputURL.standardizedFileURL == preferredTarget.standardizedFileURL {
+                    finalURL = newOutputURL
+                } else if canReplacePreferred {
+                    _ = try FileManager.default.replaceItemAt(preferredTarget, withItemAt: newOutputURL)
+                    finalURL = preferredTarget
+                } else {
+                    finalURL = try SidecarOutput.publish(newOutputURL, to: parentDir, stem: targetStem, tag: "", extension: newExt)
+                }
+
+                if existingUndo.originalExtensionChanged {
+                    if existingUndo.replacedOutputURL.standardizedFileURL != finalURL.standardizedFileURL {
+                        try? FileManager.default.removeItem(at: existingUndo.replacedOutputURL)
+                    }
+                } else if FileManager.default.fileExists(atPath: sourceURL.path) {
+                    do {
+                        try FileManager.default.trashItem(at: sourceURL, resultingItemURL: nil)
+                    } catch {
+                        if finalURL.standardizedFileURL != newOutputURL.standardizedFileURL {
+                            if (try? FileManager.default.moveItem(at: finalURL, to: newOutputURL)) == nil {
+                                try? FileManager.default.removeItem(at: finalURL)
+                            }
+                        }
+                        throw error
+                    }
+                }
+
+                registerGeneratedOutput(finalURL)
+                dropShelfUndoRecords[itemID] = DropShelfUndoRecord(
+                    sourceURL: sourceURL,
+                    backupURL: existingUndo.backupURL,
+                    replacedOutputURL: finalURL,
+                    originalExtensionChanged: true
+                )
+                replacedShelfItemIDs.insert(itemID)
+                updateItemOutputReference(itemID: itemID, newOutputURL: finalURL)
+            } catch {
+                // Keep staging output and existing undo record intact if replacement failed
+            }
         }
     }
 
@@ -1755,9 +2081,19 @@ final class AppModel: ObservableObject {
     }
 
     @discardableResult
-    func replaceOriginal(for items: [HistoryItem], allowAuthorizationPrompt: Bool = true) async -> Bool {
+    func replaceOriginal(
+        for items: [HistoryItem],
+        allowAuthorizationPrompt: Bool = true,
+        playFeedback: Bool = true
+    ) async -> Bool {
         guard !items.isEmpty else { return false }
         var authorizedParentDirs: [String: URL] = [:]
+        var accessedGrantedDirs: [URL] = []
+        defer {
+            for dir in accessedGrantedDirs {
+                dir.stopAccessingSecurityScopedResource()
+            }
+        }
         var replacedCount = 0
         var deferredFormatChangePrompt = false
 
@@ -1768,6 +2104,7 @@ final class AppModel: ObservableObject {
                   let outputURL = item.resolvedOutputURL else { continue }
 
             let scopeURL = access?.securityScopeURL ?? sourceURL
+            let startedParentScope = access?.parentScopeURL?.startAccessingSecurityScopedResource() ?? false
             let startedSourceScope = scopeURL.startAccessingSecurityScopedResource()
             let startedDirectSource = sourceURL.standardizedFileURL == scopeURL.standardizedFileURL ? false : sourceURL.startAccessingSecurityScopedResource()
             let startedOutput = outputURL.startAccessingSecurityScopedResource()
@@ -1775,6 +2112,7 @@ final class AppModel: ObservableObject {
                 if startedOutput { outputURL.stopAccessingSecurityScopedResource() }
                 if startedDirectSource { sourceURL.stopAccessingSecurityScopedResource() }
                 if startedSourceScope { scopeURL.stopAccessingSecurityScopedResource() }
+                if startedParentScope { access?.parentScopeURL?.stopAccessingSecurityScopedResource() }
             }
 
             guard FileManager.default.fileExists(atPath: sourceURL.path),
@@ -1800,17 +2138,26 @@ final class AppModel: ObservableObject {
                         didReplace = true
                     }
                 }
+                var preservedBackupOnRecoveryFailure = false
                 if !didReplace && FileManager.default.isWritableFile(atPath: sourceURL.path) {
                     do {
                         try Self.overwriteFileInPlace(target: sourceURL, withContentsOf: outputURL)
                         try? FileManager.default.removeItem(at: outputURL)
                         didReplace = true
                     } catch {
+                        do {
+                            try Self.overwriteFileInPlace(target: sourceURL, withContentsOf: backupURL)
+                        } catch {
+                            preservedBackupOnRecoveryFailure = true
+                            statusMessage = "无法创建原文件备份，已保留原文件"
+                        }
                         didReplace = false
                     }
                 }
                 if !didReplace {
-                    clearDropShelfUndoBackup(for: item.id, deleteFolderOnly: backupURL.deletingLastPathComponent())
+                    if !preservedBackupOnRecoveryFailure {
+                        clearDropShelfUndoBackup(for: item.id, deleteFolderOnly: backupURL.deletingLastPathComponent())
+                    }
                     continue
                 }
 
@@ -1824,19 +2171,24 @@ final class AppModel: ObservableObject {
                 dropShelfUndoRecords[item.id] = record
                 replacedShelfItemIDs.insert(item.id)
                 updateItemOutputReference(itemID: item.id, newOutputURL: sourceURL)
+                CacheManager.removeEmptyCompressedDirectories(
+                    containing: outputURL,
+                    stopAt: outputFolderURL == nil ? access?.securityScopeURL : nil
+                )
                 replacedCount += 1
             } else {
                 var writableParent: URL?
-                var scopedAuthorizedParent: URL?
                 if FileManager.default.isWritableFile(atPath: sourceParent.path) {
                     writableParent = sourceParent
                 } else if let cached = authorizedParentDirs[sourceParent.standardizedFileURL.path] {
                     writableParent = cached
                 } else if allowAuthorizationPrompt {
                     if let granted = requestDirectoryAuthorization(for: sourceParent) {
+                        if granted.startAccessingSecurityScopedResource() {
+                            accessedGrantedDirs.append(granted)
+                        }
                         authorizedParentDirs[sourceParent.standardizedFileURL.path] = granted
                         writableParent = granted
-                        scopedAuthorizedParent = granted
                     } else {
                         clearDropShelfUndoBackup(for: item.id, deleteFolderOnly: backupURL.deletingLastPathComponent())
                         statusMessage = "已取消替换，压缩副本已保留"
@@ -1848,12 +2200,22 @@ final class AppModel: ObservableObject {
                     continue
                 }
 
-                let startedGranted = scopedAuthorizedParent?.startAccessingSecurityScopedResource() ?? false
-                defer { if startedGranted { scopedAuthorizedParent?.stopAccessingSecurityScopedResource() } }
-
                 guard let parentDir = writableParent else {
                     clearDropShelfUndoBackup(for: item.id, deleteFolderOnly: backupURL.deletingLastPathComponent())
                     continue
+                }
+
+                if authorizedParentDirs[sourceParent.standardizedFileURL.path] != nil {
+                    if var updatedAccess = dropShelfSourceAccess[item.id] {
+                        updatedAccess.parentScopeURL = parentDir
+                        dropShelfSourceAccess[item.id] = updatedAccess
+                    } else {
+                        dropShelfSourceAccess[item.id] = DropShelfSourceAccess(
+                            sourceURL: sourceURL,
+                            securityScopeURL: scopeURL,
+                            parentScopeURL: parentDir
+                        )
+                    }
                 }
 
                 let targetStem = sourceURL.deletingPathExtension().lastPathComponent
@@ -1861,15 +2223,21 @@ final class AppModel: ObservableObject {
                 let preferredTarget = parentDir.appendingPathComponent("\(targetStem).\(newExt)")
 
                 do {
-                    try FileManager.default.trashItem(at: sourceURL, resultingItemURL: nil)
                     let finalURL: URL
                     if outputURL.standardizedFileURL == preferredTarget.standardizedFileURL {
                         finalURL = outputURL
-                    } else if !FileManager.default.fileExists(atPath: preferredTarget.path) {
-                        try FileManager.default.moveItem(at: outputURL, to: preferredTarget)
-                        finalURL = preferredTarget
                     } else {
-                        finalURL = try SidecarOutput.publish(outputURL, stem: targetStem, tag: "", extension: newExt)
+                        finalURL = try SidecarOutput.publish(outputURL, to: parentDir, stem: targetStem, tag: "", extension: newExt)
+                    }
+                    do {
+                        try FileManager.default.trashItem(at: sourceURL, resultingItemURL: nil)
+                    } catch {
+                        if finalURL.standardizedFileURL != outputURL.standardizedFileURL {
+                            if (try? FileManager.default.moveItem(at: finalURL, to: outputURL)) == nil {
+                                try? FileManager.default.removeItem(at: finalURL)
+                            }
+                        }
+                        throw error
                     }
                     registerGeneratedOutput(finalURL)
                     let record = DropShelfUndoRecord(
@@ -1881,6 +2249,10 @@ final class AppModel: ObservableObject {
                     dropShelfUndoRecords[item.id] = record
                     replacedShelfItemIDs.insert(item.id)
                     updateItemOutputReference(itemID: item.id, newOutputURL: finalURL)
+                    CacheManager.removeEmptyCompressedDirectories(
+                        containing: outputURL,
+                        stopAt: outputFolderURL == nil ? access?.securityScopeURL : nil
+                    )
                     replacedCount += 1
                 } catch {
                     clearDropShelfUndoBackup(for: item.id, deleteFolderOnly: backupURL.deletingLastPathComponent())
@@ -1889,7 +2261,9 @@ final class AppModel: ObservableObject {
         }
 
         if replacedCount > 0 {
-            playCompletionFeedback()
+            if playFeedback {
+                playCompletionFeedback()
+            }
             statusMessage = "已替换原文件 · ⌘Z 可撤销"
         } else if deferredFormatChangePrompt {
             statusMessage = "格式变化需授权目录，可点击「替换原文件」完成替换"
@@ -1904,6 +2278,7 @@ final class AppModel: ObservableObject {
             guard let record = dropShelfUndoRecords[item.id] else { continue }
             let access = dropShelfSourceAccess[item.id]
             let scopeURL = access?.securityScopeURL ?? record.sourceURL
+            let startedParentScope = access?.parentScopeURL?.startAccessingSecurityScopedResource() ?? false
             let startedScope = scopeURL.startAccessingSecurityScopedResource()
             let startedDirectSource = record.sourceURL.standardizedFileURL == scopeURL.standardizedFileURL ? false : record.sourceURL.startAccessingSecurityScopedResource()
             let startedReplaced = record.replacedOutputURL.standardizedFileURL == record.sourceURL.standardizedFileURL ? false : record.replacedOutputURL.startAccessingSecurityScopedResource()
@@ -1911,37 +2286,46 @@ final class AppModel: ObservableObject {
                 if startedReplaced { record.replacedOutputURL.stopAccessingSecurityScopedResource() }
                 if startedDirectSource { record.sourceURL.stopAccessingSecurityScopedResource() }
                 if startedScope { scopeURL.stopAccessingSecurityScopedResource() }
+                if startedParentScope { access?.parentScopeURL?.stopAccessingSecurityScopedResource() }
             }
 
             guard FileManager.default.fileExists(atPath: record.backupURL.path) else { continue }
 
-            var stagingCopyURL: URL?
-            if let stagingDir = dropShelfStagingDirectory {
-                let candidate = stagingDir.appendingPathComponent(record.replacedOutputURL.lastPathComponent)
-                try? FileManager.default.removeItem(at: candidate)
-                if record.originalExtensionChanged {
-                    if (try? FileManager.default.moveItem(at: record.replacedOutputURL, to: candidate)) != nil {
-                        stagingCopyURL = candidate
-                    } else if (try? FileManager.default.copyItem(at: record.replacedOutputURL, to: candidate)) != nil {
-                        try? FileManager.default.removeItem(at: record.replacedOutputURL)
-                        stagingCopyURL = candidate
-                    }
-                } else {
-                    if (try? FileManager.default.copyItem(at: record.sourceURL, to: candidate)) != nil {
-                        stagingCopyURL = candidate
-                    }
-                }
-            }
-
             do {
                 if record.originalExtensionChanged {
+                    let parentDir = record.sourceURL.deletingLastPathComponent()
+                    let tempRestore = parentDir.appendingPathComponent(".dropsqueeze-restore-\(UUID().uuidString).tmp")
+                    try FileManager.default.copyItem(at: record.backupURL, to: tempRestore)
+                    defer { try? FileManager.default.removeItem(at: tempRestore) }
                     if FileManager.default.fileExists(atPath: record.sourceURL.path) {
-                        try FileManager.default.removeItem(at: record.sourceURL)
+                        _ = try FileManager.default.replaceItemAt(record.sourceURL, withItemAt: tempRestore)
+                    } else {
+                        try FileManager.default.moveItem(at: tempRestore, to: record.sourceURL)
                     }
-                    try FileManager.default.copyItem(at: record.backupURL, to: record.sourceURL)
                 } else {
                     try Self.overwriteFileInPlace(target: record.sourceURL, withContentsOf: record.backupURL)
                 }
+
+                var stagingCopyURL: URL?
+                if let stagingDir = dropShelfStagingDirectory {
+                    let stem = record.replacedOutputURL.deletingPathExtension().lastPathComponent
+                    let ext = record.replacedOutputURL.pathExtension
+                    if record.originalExtensionChanged {
+                        if let moved = try? SidecarOutput.publish(record.replacedOutputURL, to: stagingDir, stem: stem, tag: "", extension: ext) {
+                            stagingCopyURL = moved
+                        }
+                    } else {
+                        let tempCopy = stagingDir.appendingPathComponent(".dropsqueeze-\(UUID().uuidString).tmp")
+                        if (try? FileManager.default.copyItem(at: record.sourceURL, to: tempCopy)) != nil {
+                            if let published = try? SidecarOutput.publish(tempCopy, to: stagingDir, stem: stem, tag: "", extension: ext) {
+                                stagingCopyURL = published
+                            } else {
+                                try? FileManager.default.removeItem(at: tempCopy)
+                            }
+                        }
+                    }
+                }
+
                 registerGeneratedOutput(record.sourceURL)
                 clearDropShelfUndoBackup(for: item.id, deleteFolderOnly: record.backupURL.deletingLastPathComponent())
                 replacedShelfItemIDs.remove(item.id)
@@ -1961,7 +2345,7 @@ final class AppModel: ObservableObject {
     }
 
     private func autoReplaceShelfItemsIfWritable(_ items: [HistoryItem]) async {
-        _ = await replaceOriginal(for: items, allowAuthorizationPrompt: false)
+        _ = await replaceOriginal(for: items, allowAuthorizationPrompt: false, playFeedback: false)
     }
 
     private func makeBackupCopy(of sourceURL: URL, itemID: UUID) -> URL? {
@@ -2000,30 +2384,16 @@ final class AppModel: ObservableObject {
         let newSize = Self.fileSize(at: newOutputURL)
         if let idx = dropShelfItems.firstIndex(where: { $0.id == itemID }) {
             let old = dropShelfItems[idx]
-            dropShelfItems[idx] = HistoryItem(
-                id: old.id,
-                name: old.name,
-                kind: old.kind,
-                originalBytes: old.originalBytes,
-                resultBytes: newSize > 0 ? newSize : old.resultBytes,
-                sourceURL: old.resolvedSourceURL,
+            dropShelfItems[idx] = old.updatingOutput(
                 outputURL: newOutputURL,
-                sourceDetails: old.sourceDetails,
-                outputDetails: old.outputDetails
+                resultBytes: newSize > 0 ? newSize : old.resultBytes
             )
         }
         if let idx = history.firstIndex(where: { $0.id == itemID }) {
             let old = history[idx]
-            history[idx] = HistoryItem(
-                id: old.id,
-                name: old.name,
-                kind: old.kind,
-                originalBytes: old.originalBytes,
-                resultBytes: newSize > 0 ? newSize : old.resultBytes,
-                sourceURL: old.resolvedSourceURL,
+            history[idx] = old.updatingOutput(
                 outputURL: newOutputURL,
-                sourceDetails: old.sourceDetails,
-                outputDetails: old.outputDetails
+                resultBytes: newSize > 0 ? newSize : old.resultBytes
             )
             defaults.set(try? PropertyListEncoder().encode(history), forKey: historyKey)
         }
@@ -2068,12 +2438,19 @@ final class AppModel: ObservableObject {
             dropShelfItems.insert(item, at: insertAtIndex)
             return
         }
+        var evictedIDs: [UUID] = []
         if let outputPath = item.outputPath {
+            evictedIDs.append(contentsOf: dropShelfItems.filter { $0.outputPath == outputPath && $0.id != item.id }.map(\.id))
             dropShelfItems.removeAll { $0.outputPath == outputPath }
         }
         dropShelfItems.insert(item, at: 0)
         if dropShelfItems.count > 50 {
+            evictedIDs.append(contentsOf: dropShelfItems.dropFirst(50).map(\.id))
             dropShelfItems = Array(dropShelfItems.prefix(50))
+        }
+        for id in evictedIDs {
+            dropShelfSourceAccess.removeValue(forKey: id)
+            clearDropShelfUndoBackup(for: id)
         }
     }
 
@@ -2205,7 +2582,7 @@ final class AppModel: ObservableObject {
             return
         }
 
-        if case .image = undoAction {
+        if case .image(let origData, let origType, _) = undoAction {
             let pasteboard = NSPasteboard.general
             guard let payload = ClipboardMonitor.readPayload(from: pasteboard, changeCount: pasteboard.changeCount),
                   case .image(let data, let typeIdentifier, _) = payload,
@@ -2232,16 +2609,17 @@ final class AppModel: ObservableObject {
                 item.setData(compressed.data, forType: NSPasteboard.PasteboardType(compressed.typeIdentifier))
                 item.setData(Data([1]), forType: ClipboardMonitor.processedPasteboardType)
                 pasteboard.clearContents()
-                _ = pasteboard.writeObjects([item])
-                if !history.isEmpty {
-                    let prev = history[0]
+                guard pasteboard.writeObjects([item]) else { return }
+                undoAction = .image(data: origData, typeIdentifier: origType, changeCount: pasteboard.changeCount)
+                if let first = history.first, first.kind == .clipboardImage {
                     history[0] = HistoryItem(
-                        id: prev.id,
-                        name: prev.name,
-                        kind: prev.kind,
-                        originalBytes: prev.originalBytes,
+                        id: first.id,
+                        name: first.name,
+                        kind: first.kind,
+                        originalBytes: first.originalBytes,
                         resultBytes: Int64(compressed.data.count)
                     )
+                    defaults.set(try? PropertyListEncoder().encode(history), forKey: historyKey)
                 }
                 showFloatingPillHandler?()
             }
@@ -2249,6 +2627,9 @@ final class AppModel: ObservableObject {
     }
 
     private func quickAdjustImageItem(_ item: HistoryItem, scaleFactor: Double?, jpegQuality: Double) async {
+        await fileProcessingGate.acquire()
+        defer { Task { await fileProcessingGate.release() } }
+
         // When available and not already replaced, prefer reading from original source or current output.
         let sourceAccess = dropShelfSourceAccess[item.id]
         let preferredInputURL: URL
@@ -2256,6 +2637,9 @@ final class AppModel: ObservableObject {
         if let scaleFactor, scaleFactor < 1.0 {
             guard let fallbackOutputURL else { return }
             preferredInputURL = fallbackOutputURL
+        } else if let backup = dropShelfUndoRecords[item.id]?.backupURL,
+                  FileManager.default.fileExists(atPath: backup.path) {
+            preferredInputURL = backup
         } else if !replacedShelfItemIDs.contains(item.id),
                   let orig = sourceAccess?.sourceURL ?? item.resolvedSourceURL {
             preferredInputURL = orig
@@ -2266,15 +2650,20 @@ final class AppModel: ObservableObject {
         }
         guard let outputURL = fallbackOutputURL else { return }
         let startedOutputFolder = outputFolderURL?.startAccessingSecurityScopedResource() ?? false
+        let startedParentScope = sourceAccess?.parentScopeURL?.startAccessingSecurityScopedResource() ?? false
         let startedInputScope = (sourceAccess?.securityScopeURL ?? preferredInputURL).startAccessingSecurityScopedResource()
         let startedOutputFile = outputURL.startAccessingSecurityScopedResource()
         defer {
             if startedOutputFile { outputURL.stopAccessingSecurityScopedResource() }
             if startedInputScope { (sourceAccess?.securityScopeURL ?? preferredInputURL).stopAccessingSecurityScopedResource() }
+            if startedParentScope { sourceAccess?.parentScopeURL?.stopAccessingSecurityScopedResource() }
             if startedOutputFolder { outputFolderURL?.stopAccessingSecurityScopedResource() }
         }
+        let currentOutputSize = Self.fileSize(at: outputURL)
         guard let data = try? Data(contentsOf: preferredInputURL),
-              let typeIdentifier = ImageCompressor.detectedTypeIdentifier(at: outputURL)
+              let inputTypeIdentifier = ImageCompressor.detectedTypeIdentifier(at: preferredInputURL)
+                ?? ImageCompressor.typeIdentifier(forFileExtension: preferredInputURL.pathExtension.lowercased()),
+              let expectedOutputType = ImageCompressor.detectedTypeIdentifier(at: outputURL)
                 ?? ImageCompressor.typeIdentifier(forFileExtension: outputURL.pathExtension.lowercased()),
               let source = CGImageSourceCreateWithData(data as CFData, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
@@ -2285,7 +2674,7 @@ final class AppModel: ObservableObject {
         let options = ImageCompressionOptions(
             resizeRetinaTo1x: false,
             outputWebP: false,
-            outputTypeIdentifier: typeIdentifier,
+            outputTypeIdentifier: expectedOutputType,
             maxPixelDimension: targetMaxDimension,
             jpegQuality: jpegQuality,
             stripMetadata: settings.stripImageMetadata,
@@ -2293,25 +2682,33 @@ final class AppModel: ObservableObject {
             pngOptimizationMode: settings.pngOptimizationMode
         )
         guard let compressed = try? await Task.detached(priority: .utility, operation: {
-            try ImageCompressor.compress(data: data, typeIdentifier: typeIdentifier, options: options)
+            try ImageCompressor.compress(data: data, typeIdentifier: inputTypeIdentifier, options: options)
         }).value else { return }
-
-        do {
-            try compressed.data.write(to: outputURL, options: [.atomic])
-        } catch {
+        guard compressed.typeIdentifier == expectedOutputType else { return }
+        if scaleFactor == nil, currentOutputSize > 0, Int64(compressed.data.count) >= currentOutputSize {
             return
         }
 
+        do {
+            let outputParent = outputURL.deletingLastPathComponent()
+            if FileManager.default.isWritableFile(atPath: outputParent.path) {
+                try compressed.data.write(to: outputURL, options: [.atomic])
+            } else {
+                let tempURL = FileManager.default.temporaryDirectory
+                    .appendingPathComponent(".dropsqueeze-adjust-\(UUID().uuidString).tmp")
+                try compressed.data.write(to: tempURL, options: [.atomic])
+                defer { try? FileManager.default.removeItem(at: tempURL) }
+                try Self.overwriteFileInPlace(target: outputURL, withContentsOf: tempURL)
+            }
+        } catch {
+            return
+        }
+        registerGeneratedOutput(outputURL)
+
         let updatedOutputDetails = await MediaTechnicalDetails.read(from: outputURL, kind: item.kind)
-        let updatedItem = HistoryItem(
-            id: item.id,
-            name: item.name,
-            kind: item.kind,
-            originalBytes: item.originalBytes,
-            resultBytes: Int64(compressed.data.count),
-            sourceURL: item.resolvedSourceURL,
+        let updatedItem = item.updatingOutput(
             outputURL: outputURL,
-            sourceDetails: item.sourceDetails,
+            resultBytes: Int64(compressed.data.count),
             outputDetails: updatedOutputDetails ?? item.outputDetails
         )
         if let idx = history.firstIndex(where: { $0.id == item.id || $0.outputPath == item.outputPath }) {
@@ -2499,10 +2896,12 @@ final class AppModel: ObservableObject {
         suppressShelfAutoReplace: Bool = false,
         suppressPaywall: Bool = false,
         watchRule: FolderWatchRule? = nil,
+        overrideInputURL: URL? = nil,
         shouldStart: () -> Bool = { true },
         onProgress: (@Sendable (Double) -> Void)? = nil
     ) async -> FileProcessingResult {
         guard url.isFileURL else { return .rejected }
+        let encodingInputURL = overrideInputURL ?? url
         let processingPath = url.standardizedFileURL.path
         guard processingFilePaths.insert(processingPath).inserted else { return .rejected }
         await fileProcessingGate.acquire()
@@ -2515,24 +2914,24 @@ final class AppModel: ObservableObject {
         let scopedSourceURL = securityScopeURL ?? url
         let startedAccess = scopedSourceURL.startAccessingSecurityScopedResource()
         defer { if startedAccess { scopedSourceURL.stopAccessingSecurityScopedResource() } }
-        let sourceRoot = scopedSourceURL.standardizedFileURL == url.standardizedFileURL ? nil : securityScopeURL
-        guard BatchMediaFileScanner.isRegularInput(url, within: sourceRoot) else {
+        let sourceRoot = overrideInputURL == nil && scopedSourceURL.standardizedFileURL != url.standardizedFileURL ? securityScopeURL : nil
+        guard BatchMediaFileScanner.isRegularInput(encodingInputURL, within: sourceRoot) else {
             if reportStatus { setStatus("暂不支持 %@", .text(url.lastPathComponent)) }
             return .rejected
         }
         if let watchRule {
             guard !isGeneratedOutput(url),
-                  watchRule.accepts(url, size: Self.fileSize(at: url)) else { return .rejected }
+                  watchRule.accepts(url, size: Self.fileSize(at: encodingInputURL)) else { return .rejected }
         }
 
-        let ext = url.pathExtension.lowercased()
-        let isSVG = SVGCompressor.isSVG(url: url)
-        let detectedImageType = ImageCompressor.detectedTypeIdentifier(at: url)
+        let ext = encodingInputURL.pathExtension.lowercased()
+        let isSVG = SVGCompressor.isSVG(url: encodingInputURL)
+        let detectedImageType = ImageCompressor.detectedTypeIdentifier(at: encodingInputURL)
         let isImage = isSVG || detectedImageType != nil || ImageCompressor.typeIdentifier(forFileExtension: ext) != nil
         let isVideo = ext == "mov" || ext == "mp4" || ext == "m4v"
         let isPDF = ext == "pdf"
         guard isImage || isVideo || isPDF else {
-            if reportStatus { setStatus("暂不支持 %@", .text(url.pathExtension.uppercased())) }
+            if reportStatus { setStatus("暂不支持 %@", .text(encodingInputURL.pathExtension.uppercased())) }
             return .rejected
         }
         // Automatic retries must stay quiet; the user already saw the paywall prompt.
@@ -2588,6 +2987,8 @@ final class AppModel: ObservableObject {
 
         let selectedOutputDestination = outputDestinationOverride ?? .appDefault
         let scopedOutputFolder = selectedOutputDestination == .appDefault ? outputFolderURL : nil
+        let startedOutputAccess = scopedOutputFolder?.startAccessingSecurityScopedResource() ?? false
+        defer { if startedOutputAccess { scopedOutputFolder?.stopAccessingSecurityScopedResource() } }
         var outputDirectory: URL
         if let customOutputDirectory {
             try? FileManager.default.createDirectory(at: customOutputDirectory, withIntermediateDirectories: true)
@@ -2598,18 +2999,19 @@ final class AppModel: ObservableObject {
                 sourceURL: url
             )
         }
-        let startedOutputAccess = scopedOutputFolder?.startAccessingSecurityScopedResource() ?? false
-        defer { if startedOutputAccess { scopedOutputFolder?.stopAccessingSecurityScopedResource() } }
         var isDirectory: ObjCBool = false
         let initialDirWritable = FileManager.default.fileExists(atPath: outputDirectory.path, isDirectory: &isDirectory)
             && isDirectory.boolValue
             && FileManager.default.isWritableFile(atPath: outputDirectory.path)
-        if !initialDirWritable,
-           source == .manualDrop,
+        let tempRootPath = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().standardizedFileURL.path
+        let inputPath = url.resolvingSymlinksInPath().standardizedFileURL.path
+        let isTempShortcutInput = source == .shortcut && inputPath.hasPrefix(tempRootPath + "/")
+        if (!initialDirWritable || isTempShortcutInput),
+           (source == .manualDrop || source == .shortcut),
            scopedOutputFolder == nil,
            customOutputDirectory == nil,
            let staging = dropShelfStagingDirectory {
-            NSLog("[DropZone] Parent directory not writable in sandbox (%@); using staging directory: %@",
+            NSLog("[DropZone] Staging output directory used (%@ -> %@)",
                   outputDirectory.path, staging.path)
             outputDirectory = staging
         }
@@ -2658,7 +3060,7 @@ final class AppModel: ObservableObject {
 
             if isPDF {
                 let compressed = try await Task.detached(priority: .utility) {
-                    try PDFCompressor.compressFile(at: url, outputDirectory: outputDirectory)
+                    try PDFCompressor.compressFile(at: encodingInputURL, outputDirectory: outputDirectory)
                 }.value
                 guard let compressed else {
                     if reportStatus {
@@ -2673,7 +3075,7 @@ final class AppModel: ObservableObject {
                 resultSize = compressed.resultByteCount
             } else if isSVG {
                 let output = try await Task.detached(priority: .utility) { () throws -> (URL, CompressedSVG)? in
-                    guard let compressed = try SVGCompressor.compressFile(at: url) else { return nil }
+                    guard let compressed = try SVGCompressor.compressFile(at: encodingInputURL) else { return nil }
                     return (try SVGCompressor.writeCompressedSVG(compressed, beside: url, in: outputDirectory), compressed)
                 }.value
                 guard let (writtenURL, compressed) = output else {
@@ -2723,7 +3125,7 @@ final class AppModel: ObservableObject {
                     throw ImageCompressionError.webPUnavailable
                 }
                 let output = try await Task.detached(priority: .utility) { () throws -> (URL, CompressedImage)? in
-                    guard let compressed = try ImageCompressor.compressFile(at: url, options: options) else { return nil }
+                    guard let compressed = try ImageCompressor.compressFile(at: encodingInputURL, options: options) else { return nil }
                     return (try ImageCompressor.writeCompressedFile(compressed, beside: url, in: outputDirectory), compressed)
                 }.value
                 guard let (writtenURL, compressed) = output else {
@@ -2741,7 +3143,7 @@ final class AppModel: ObservableObject {
             } else {
                 if selectedGIFConversion {
                     outputURL = try await GIFGenerator.generateSmallerGIF(
-                        from: url,
+                        from: encodingInputURL,
                         outputDirectory: outputDirectory,
                         cancellation: videoCancellation,
                         onProgress: { [weak self] progress in
@@ -2755,7 +3157,7 @@ final class AppModel: ObservableObject {
                 } else {
                     let selectedVideoProfile = profileOverride
                     outputURL = try await VideoTranscoder.transcodeToSmallerMP4(
-                        url,
+                        encodingInputURL,
                         preset: videoPresetOverride ?? selectedVideoProfile?.videoOutputPreset ?? settings.videoOutputPreset,
                         codec: selectedVideoProfile?.videoCodecPreference ?? settings.videoCodecPreference,
                         bitrateTarget: selectedVideoProfile?.videoBitrateTarget ?? settings.videoBitrateTarget,
@@ -2774,8 +3176,17 @@ final class AppModel: ObservableObject {
                         }
                     )
                 }
-                originalSize = Self.fileSize(at: url)
+                originalSize = Self.fileSize(at: encodingInputURL)
                 resultSize = Self.fileSize(at: outputURL)
+            }
+
+            guard !Task.isCancelled, shouldStart() else {
+                let outputStdPath = outputURL.standardizedFileURL.path
+                if outputStdPath != url.standardizedFileURL.path,
+                   outputStdPath != encodingInputURL.standardizedFileURL.path {
+                    try? FileManager.default.removeItem(at: outputURL)
+                }
+                return .cancelled
             }
 
             if let outputNameTemplate {
@@ -2785,7 +3196,7 @@ final class AppModel: ObservableObject {
 
             registerGeneratedOutput(outputURL)
             let historyKind: HistoryItem.Kind = isPDF ? .pdfFile : (isImage ? .imageFile : .videoFile)
-            let sourceDetails = await MediaTechnicalDetails.read(from: url, kind: historyKind)
+            let sourceDetails = await MediaTechnicalDetails.read(from: encodingInputURL, kind: historyKind)
             let outputDetails = await MediaTechnicalDetails.read(
                 from: outputURL,
                 kind: selectedGIFConversion ? .imageFile : historyKind
@@ -2852,6 +3263,7 @@ final class AppModel: ObservableObject {
             if source == .manualDrop {
                 NSLog("[DropZone] processFile compressed: %@ (%lld -> %lld bytes) out=%@",
                       url.lastPathComponent, originalSize, resultSize, outputURL.path)
+                pruneCaches()
             }
             return .compressed(outcome)
         } catch {
@@ -2874,14 +3286,25 @@ final class AppModel: ObservableObject {
     }
 
     private func record(_ item: HistoryItem, replacingID: UUID? = nil) {
-        if let replacingID, let existingIdx = history.firstIndex(where: { $0.id == replacingID }) {
-            let previousSaved = history[existingIdx].savedBytes
-            history[existingIdx] = item
-            defaults.set(try? PropertyListEncoder().encode(history), forKey: historyKey)
-            let deltaSaved = item.savedBytes - previousSaved
-            if deltaSaved != 0 {
-                defaults.set(max(0, totalSavedBytes + deltaSaved), forKey: totalSavedKey)
-                if deltaSaved > 0 { usageTracker.recordSavedBytes(deltaSaved) }
+        if let replacingID {
+            if let existingIdx = history.firstIndex(where: { $0.id == replacingID }) {
+                let previousSaved = history[existingIdx].savedBytes
+                history[existingIdx] = item
+                defaults.set(try? PropertyListEncoder().encode(history), forKey: historyKey)
+                let deltaSaved = item.savedBytes - previousSaved
+                if deltaSaved != 0 {
+                    defaults.set(max(0, totalSavedBytes + deltaSaved), forKey: totalSavedKey)
+                    if deltaSaved > 0 { usageTracker.recordSavedBytes(deltaSaved) }
+                }
+                return
+            }
+            if let shelfIdx = dropShelfItems.firstIndex(where: { $0.id == replacingID }) {
+                let previousSaved = dropShelfItems[shelfIdx].savedBytes
+                let deltaSaved = item.savedBytes - previousSaved
+                if deltaSaved != 0 {
+                    defaults.set(max(0, totalSavedBytes + deltaSaved), forKey: totalSavedKey)
+                    if deltaSaved > 0 { usageTracker.recordSavedBytes(deltaSaved) }
+                }
             }
             return
         }
@@ -3110,6 +3533,7 @@ final class AppModel: ObservableObject {
             relativeTo: nil,
             bookmarkDataIsStale: &isStale
         ) else { return nil }
+        guard !HistoryItem.isTrashedURL(url) else { return nil }
         guard isStale else { return (url, data) }
 
         let startedAccess = url.startAccessingSecurityScopedResource()

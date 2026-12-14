@@ -142,8 +142,37 @@ struct HotKeyShortcut: Codable, Equatable, Sendable {
 
 @MainActor
 final class GlobalHotKeyManager {
-    private var hotKeyRefs: [EventHotKeyRef] = []
-    private var eventHandlerRef: EventHandlerRef?
+    private final class WeakHotKeyBox: @unchecked Sendable {
+        weak var manager: GlobalHotKeyManager?
+        init(_ manager: GlobalHotKeyManager) {
+            self.manager = manager
+        }
+    }
+
+    private final class HotKeyResourceBox: @unchecked Sendable {
+        var hotKeyRefs: [EventHotKeyRef] = []
+        var eventHandlerRef: EventHandlerRef?
+        var callbackBox: Unmanaged<WeakHotKeyBox>?
+
+        deinit {
+            let refs = hotKeyRefs
+            let handler = eventHandlerRef
+            let box = callbackBox
+            if Thread.isMainThread {
+                for ref in refs { UnregisterEventHotKey(ref) }
+                if let handler { RemoveEventHandler(handler) }
+                box?.release()
+            } else {
+                DispatchQueue.main.async {
+                    for ref in refs { UnregisterEventHotKey(ref) }
+                    if let handler { RemoveEventHandler(handler) }
+                    box?.release()
+                }
+            }
+        }
+    }
+
+    private let resources = HotKeyResourceBox()
     private let onStandardClipboardCompress: () -> Void
     private let onToggleDropZone: () -> Void
 
@@ -182,18 +211,22 @@ final class GlobalHotKeyManager {
 
     func stop() {
         unregisterAll()
-        if let eventHandlerRef {
+        if let eventHandlerRef = resources.eventHandlerRef {
             RemoveEventHandler(eventHandlerRef)
-            self.eventHandlerRef = nil
+            resources.eventHandlerRef = nil
         }
+        resources.callbackBox?.release()
+        resources.callbackBox = nil
     }
 
     private func reloadRegistration() -> (toggleDropZoneRegistered: Bool, compressClipboardRegistered: Bool) {
         unregisterAll()
         guard isEnabled, !isSuspended else {
+            return (true, true)
+        }
+        guard installHandlerIfNeeded() else {
             return (toggleDropZoneShortcut == nil, compressClipboardShortcut == nil)
         }
-        installHandlerIfNeeded()
 
         var toggleRegistered = true
         if let toggleDropZoneShortcut {
@@ -219,13 +252,14 @@ final class GlobalHotKeyManager {
         return (toggleRegistered, clipboardRegistered)
     }
 
-    private func installHandlerIfNeeded() {
-        guard eventHandlerRef == nil else { return }
+    @discardableResult
+    private func installHandlerIfNeeded() -> Bool {
+        guard resources.eventHandlerRef == nil else { return true }
         var eventType = EventTypeSpec(
             eventClass: OSType(kEventClassKeyboard),
             eventKind: UInt32(kEventHotKeyPressed)
         )
-        let userData = Unmanaged.passUnretained(self).toOpaque()
+        let retainedBox = Unmanaged.passRetained(WeakHotKeyBox(self))
         var ref: EventHandlerRef?
         let status = InstallEventHandler(
             GetApplicationEventTarget(),
@@ -242,9 +276,14 @@ final class GlobalHotKeyManager {
                     &hotKeyID
                 )
                 guard err == noErr else { return err }
-                let manager = Unmanaged<GlobalHotKeyManager>.fromOpaque(userData).takeUnretainedValue()
+                guard hotKeyID.signature == GlobalHotKeyManager.signature,
+                      hotKeyID.id == 1 || hotKeyID.id == 3 else {
+                    return OSStatus(eventNotHandledErr)
+                }
+                let box = Unmanaged<WeakHotKeyBox>.fromOpaque(userData).takeUnretainedValue()
                 let id = hotKeyID.id
                 Task { @MainActor in
+                    guard let manager = box.manager else { return }
                     if id == 1 {
                         manager.onStandardClipboardCompress()
                     } else if id == 3 {
@@ -255,11 +294,16 @@ final class GlobalHotKeyManager {
             },
             1,
             &eventType,
-            userData,
+            retainedBox.toOpaque(),
             &ref
         )
-        if status == noErr {
-            eventHandlerRef = ref
+        if status == noErr, let ref {
+            resources.eventHandlerRef = ref
+            resources.callbackBox = retainedBox
+            return true
+        } else {
+            retainedBox.release()
+            return false
         }
     }
 
@@ -276,16 +320,16 @@ final class GlobalHotKeyManager {
             &ref
         )
         if status == noErr, let ref {
-            hotKeyRefs.append(ref)
+            resources.hotKeyRefs.append(ref)
             return true
         }
         return false
     }
 
     private func unregisterAll() {
-        for ref in hotKeyRefs {
+        for ref in resources.hotKeyRefs {
             UnregisterEventHotKey(ref)
         }
-        hotKeyRefs.removeAll()
+        resources.hotKeyRefs.removeAll()
     }
 }

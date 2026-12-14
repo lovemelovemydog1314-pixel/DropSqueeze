@@ -72,8 +72,14 @@ enum VideoEncodingPlanner {
                 audioBitrate = 0
                 audioChannels = 0
             }
-            let rawVideoBps = max(120_000.0, totalBps - Double(audioBitrate))
-            let videoBps = Int(rawVideoBps.rounded(.down))
+            var rawVideoBps = min(200_000_000.0, max(120_000.0, totalBps - Double(audioBitrate)))
+            if bitrateTarget != .automatic {
+                rawVideoBps = min(rawVideoBps, Double(bitrateTarget.rawValue * 1_000))
+            }
+            if requiresSmallerOutput, let sourceVideoBps = source.sourceVideoBitrate, sourceVideoBps > 150_000 {
+                rawVideoBps = min(rawVideoBps, max(120_000.0, sourceVideoBps * 0.90))
+            }
+            let videoBps = clampedInt(rawVideoBps.rounded(.down), min: 120_000, max: 200_000_000)
             rateControl = .targetBitrate(bitsPerSecond: videoBps, multiPass: true)
 
             let adaptiveCaps = adaptiveDimensionCap(forVideoBitrate: videoBps, codec: codec)
@@ -94,9 +100,9 @@ enum VideoEncodingPlanner {
                 } else {
                     standardAudioBps = 96_000
                 }
-                let cappedSourceAudio = source.sourceAudioBitrate.map { max(32_000, Int($0.rounded())) }
+                let cappedSourceAudio = source.sourceAudioBitrate.map { clampedInt($0.rounded(), min: 32_000, max: 512_000) }
                 audioBitrate = cappedSourceAudio.map { min(standardAudioBps, $0) } ?? standardAudioBps
-                audioChannels = (source.audioChannelCount == 1 || audioBitrate <= 64_000 && source.isLikelyScreenRecording)
+                audioChannels = (source.audioChannelCount == 1 || audioBitrate < 64_000 || (audioBitrate <= 64_000 && source.isLikelyScreenRecording))
                     ? 1
                     : min(2, max(1, source.audioChannelCount))
             } else {
@@ -107,7 +113,8 @@ enum VideoEncodingPlanner {
             if bitrateTarget != .automatic {
                 var targetBps = bitrateTarget.rawValue * 1_000
                 if requiresSmallerOutput, let sourceVideoBps = source.sourceVideoBitrate, sourceVideoBps > 150_000 {
-                    targetBps = min(targetBps, max(120_000, Int(sourceVideoBps * 0.90)))
+                    let cappedSourceBps = clampedInt((sourceVideoBps * 0.90).rounded(.down), min: 120_000, max: 200_000_000)
+                    targetBps = min(targetBps, cappedSourceBps)
                 }
                 rateControl = .targetBitrate(bitsPerSecond: targetBps, multiPass: false)
             } else {
@@ -169,7 +176,7 @@ enum VideoEncodingPlanner {
             return nil
         }
         let ratio = (Double(strictFileLengthLimit) / Double(actualBytes)) * 0.88
-        let newVideoBps = max(90_000, Int((Double(currentVideoBps) * ratio).rounded(.down)))
+        let newVideoBps = clampedInt((Double(currentVideoBps) * ratio).rounded(.down), min: 90_000, max: 200_000_000)
         guard newVideoBps < currentVideoBps else { return nil }
 
         let adaptiveCaps = adaptiveDimensionCap(forVideoBitrate: newVideoBps, codec: previous.codec)
@@ -183,7 +190,9 @@ enum VideoEncodingPlanner {
         let reducedAudioBitrate = previous.includeAudio
             ? min(previous.audioBitrate, newVideoBps < 450_000 ? 48_000 : 64_000)
             : 0
-        let reducedAudioChannels = previous.includeAudio && newVideoBps < 450_000 ? 1 : previous.audioChannels
+        let reducedAudioChannels = (previous.includeAudio && (newVideoBps < 450_000 || reducedAudioBitrate < 64_000))
+            ? 1
+            : previous.audioChannels
 
         return VideoEncodingPlan(
             codec: previous.codec,
@@ -234,7 +243,11 @@ enum VideoEncodingPlanner {
         let minWorthwhileVideoBps = max(250_000.0, pixels * (previous.codec == .hevc ? 0.65 : 1.0) * fpsScale)
         let reasonableCeilingBps = reasonableVideoBitrateCeiling(plan: previous, source: source)
 
-        let targetVideoBps = Int(min(availableSourceVideoBps * 0.72, reasonableCeilingBps).rounded(.down))
+        let targetVideoBps = clampedInt(
+            min(availableSourceVideoBps * 0.72, reasonableCeilingBps).rounded(.down),
+            min: 0,
+            max: 200_000_000
+        )
         guard Double(targetVideoBps) >= minWorthwhileVideoBps else {
             return nil
         }
@@ -294,7 +307,7 @@ enum VideoEncodingPlanner {
         source: VideoSourceProfile,
         isTightBudget: Bool
     ) -> (bitrate: Int, channels: Int) {
-        let maxAudioBudget = Int((totalBps * 0.20).rounded(.down))
+        let maxAudioBudget = clampedInt((totalBps * 0.20).rounded(.down), min: 32_000, max: 512_000)
         let desired: Int
         let channels: Int
         if totalBps < 600_000 {
@@ -307,9 +320,16 @@ enum VideoEncodingPlanner {
             desired = 96_000
             channels = min(2, max(1, source.audioChannelCount))
         }
-        let sourceCapped = source.sourceAudioBitrate.map { min(desired, max(32_000, Int($0.rounded()))) } ?? desired
-        let finalBitrate = max(32_000, min(sourceCapped, max(32_000, maxAudioBudget)))
-        return (finalBitrate, channels)
+        let sourceCapped = source.sourceAudioBitrate.map { min(desired, clampedInt($0.rounded(), min: 32_000, max: 512_000)) } ?? desired
+        let finalBitrate = max(32_000, min(sourceCapped, maxAudioBudget))
+        let finalChannels = finalBitrate < 64_000 ? 1 : channels
+        return (finalBitrate, finalChannels)
+    }
+
+    private static func clampedInt(_ value: Double, min minValue: Int, max maxValue: Int) -> Int {
+        guard value.isFinite else { return minValue }
+        let clamped = Swift.min(Double(maxValue), Swift.max(Double(minValue), value))
+        return Int(clamped)
     }
 
     private static func adaptiveDimensionCap(
@@ -361,7 +381,8 @@ enum VideoEncodingPlanner {
         )
 
         func evenRounded(_ value: CGFloat) -> CGFloat {
-            let integer = max(2, Int(value.rounded(.toNearestOrEven)))
+            let safeValue = value.isFinite ? Swift.min(32_768.0, Swift.max(2.0, value)) : 2.0
+            let integer = max(2, Int(safeValue.rounded(.toNearestOrEven)))
             return CGFloat(integer & ~1)
         }
 

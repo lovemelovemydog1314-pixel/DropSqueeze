@@ -78,11 +78,11 @@ struct PaywallView: View {
                         .foregroundStyle(Color.accentColor)
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .padding(.vertical, 9)
+                .background(Color.accentColor.opacity(0.11), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(Color.accentColor.opacity(0.22), lineWidth: 0.75)
+                        .strokeBorder(Color.accentColor.opacity(0.28), lineWidth: 0.75)
                 )
 
                 // Feature Highlights
@@ -117,8 +117,8 @@ struct PaywallView: View {
 
                 if purchaseManager.products.contains(where: { $0.type == .autoRenewable }) {
                     Text(L10n.tr("订阅将按 App Store 页面周期自动续费，可在 Apple ID 订阅管理中随时取消。"))
-                        .font(.system(size: 9))
-                        .foregroundStyle(.tertiary)
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                 }
 
@@ -133,6 +133,30 @@ struct PaywallView: View {
                         .foregroundStyle(Color.accentColor)
                 }
                 .font(.system(size: 10))
+
+                #if DEBUG
+                if !PurchaseManager.isRunningUnderTests {
+                    Button {
+                        purchaseManager.isDebugProOverrideEnabled = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "hammer.fill")
+                                .font(.system(size: 9.5, weight: .semibold))
+                            Text("Debug: 模拟解锁 Pro")
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .foregroundStyle(Color.orange)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Color.orange.opacity(0.12), in: Capsule())
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(Color.orange.opacity(0.4), lineWidth: 0.75)
+                        )
+                    }
+                    .buttonStyle(.tactile)
+                }
+                #endif
             } else {
                 Spacer()
                 Button(L10n.tr("完成")) { onClose() }
@@ -271,7 +295,7 @@ private struct PaywallProductCard: View {
                         .lineLimit(2)
                     Text(billingDescription)
                         .font(.system(size: 9.5, weight: .medium))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 6)
                 Text(product.displayPrice)

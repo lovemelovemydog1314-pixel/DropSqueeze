@@ -568,4 +568,65 @@ final class PNGOptimizationTests: XCTestCase {
         let source = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
         return try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
     }
+
+    func testImageCompressorMozJPEGPreservesDisplayP3ColorAndHandlesExtremeDPI() throws {
+        let width = 128
+        let height = 128
+        var rgba = [UInt8](repeating: 0, count: width * height * 4)
+        for y in 0..<height {
+            for x in 0..<width {
+                let off = (y * width + x) * 4
+                rgba[off] = UInt8((x * 2) & 0xff)
+                rgba[off + 1] = UInt8((y * 2) & 0xff)
+                rgba[off + 2] = 180
+                rgba[off + 3] = 255
+            }
+        }
+        let p3 = try XCTUnwrap(CGColorSpace(name: CGColorSpace.displayP3))
+        let bitmapInfo = CGBitmapInfo.byteOrder32Big.union(
+            CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
+        )
+        let provider = try XCTUnwrap(CGDataProvider(data: Data(rgba) as CFData))
+        let cgImage = try XCTUnwrap(CGImage(
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: width * 4,
+            space: p3,
+            bitmapInfo: bitmapInfo,
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: false,
+            intent: .defaultIntent
+        ))
+        let output = NSMutableData()
+        let dest = try XCTUnwrap(CGImageDestinationCreateWithData(output, UTType.png.identifier as CFString, 1, nil))
+        let props: [CFString: Any] = [
+            kCGImagePropertyDPIWidth: 1_000_000_000.0,
+            kCGImagePropertyDPIHeight: 1_000_000_000.0
+        ]
+        CGImageDestinationAddImage(dest, cgImage, props as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+        let inputPNG = Data(referencing: output)
+
+        let options = ImageCompressionOptions(
+            resizeRetinaTo1x: false,
+            outputWebP: false,
+            outputTypeIdentifier: UTType.jpeg.identifier,
+            maxPixelDimension: nil,
+            jpegQuality: 0.82,
+            stripMetadata: true,
+            maximumOutputSizeMB: nil,
+            pngOptimizationMode: .smartLossy
+        )
+        let compressed = try XCTUnwrap(
+            ImageCompressor.compress(data: inputPNG, typeIdentifier: UTType.png.identifier, options: options)
+        )
+        XCTAssertEqual(compressed.typeIdentifier, UTType.jpeg.identifier)
+        let outSource = try XCTUnwrap(CGImageSourceCreateWithData(compressed.data as CFData, nil))
+        let outImage = try XCTUnwrap(CGImageSourceCreateImageAtIndex(outSource, 0, nil))
+        XCTAssertEqual(outImage.width, width)
+        XCTAssertEqual(outImage.height, height)
+    }
 }

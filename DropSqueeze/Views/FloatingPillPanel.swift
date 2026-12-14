@@ -4,6 +4,8 @@ import SwiftUI
 
 @MainActor
 final class FloatingPillPanelController {
+    private static let canvasShadowPadding: CGFloat = 14
+
     private let panel: NSPanel
     private let model: AppModel
     private var dismissTimer: Timer?
@@ -18,7 +20,8 @@ final class FloatingPillPanelController {
 
     init(model: AppModel) {
         self.model = model
-        let size = NSSize(width: 470, height: 56)
+        let pad = Self.canvasShadowPadding
+        let size = NSSize(width: 470 + pad * 2, height: 56 + pad * 2)
         let panel = NSPanel(
             contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -28,7 +31,7 @@ final class FloatingPillPanelController {
         self.panel = panel
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.hasShadow = true
+        panel.hasShadow = false
         panel.isFloatingPanel = true
         panel.becomesKeyOnlyIfNeeded = false
         panel.level = .floating
@@ -38,6 +41,7 @@ final class FloatingPillPanelController {
 
         let view = FloatingPillView(
             model: model,
+            usesCanvasPadding: true,
             onClose: { [weak self] in
                 self?.dismiss()
             },
@@ -58,17 +62,23 @@ final class FloatingPillPanelController {
         dismissTimer = nil
 
         guard let target = targetFrame() else { return }
-        var startFrame = target
-        startFrame.origin.y += 12
-        panel.setFrame(startFrame, display: false)
-        panel.alphaValue = 0.0
-        panel.orderFrontRegardless()
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            panel.setFrame(target, display: true)
+            panel.alphaValue = 1.0
+            panel.orderFrontRegardless()
+        } else {
+            var startFrame = target
+            startFrame.origin.y += 10
+            panel.setFrame(startFrame, display: false)
+            panel.alphaValue = 0.0
+            panel.orderFrontRegardless()
 
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.26
-            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
-            panel.animator().setFrame(target, display: true)
-            panel.animator().alphaValue = 1.0
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.24
+                context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                panel.animator().setFrame(target, display: true)
+                panel.animator().alphaValue = 1.0
+            }
         }
 
         if !isHovered {
@@ -83,17 +93,24 @@ final class FloatingPillPanelController {
         dismissTimer = nil
         isHovered = false
 
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            panel.orderOut(nil)
+            return
+        }
+
         var endFrame = panel.frame
-        endFrame.origin.y += 8
+        endFrame.origin.y += 6
 
         NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.20
+            context.duration = 0.18
             context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             panel.animator().setFrame(endFrame, display: true)
             panel.animator().alphaValue = 0.0
         } completionHandler: { [weak self] in
-            guard let self, self.presentationGeneration == generation else { return }
-            self.panel.orderOut(nil)
+            Task { @MainActor [weak self] in
+                guard let self, self.presentationGeneration == generation else { return }
+                self.panel.orderOut(nil)
+            }
         }
     }
 
@@ -122,7 +139,7 @@ final class FloatingPillPanelController {
         let size = panel.frame.size
         let origin = NSPoint(
             x: frame.midX - size.width / 2,
-            y: frame.maxY - size.height - 10
+            y: frame.maxY - size.height + Self.canvasShadowPadding - 10
         )
         return NSRect(origin: origin, size: size)
     }
@@ -131,6 +148,7 @@ final class FloatingPillPanelController {
 struct FloatingPillView: View {
     @ObservedObject var model: AppModel
     @ObservedObject private var l10n = LocalizationManager.shared
+    var usesCanvasPadding: Bool = false
     let onClose: () -> Void
     var onHoverChanged: ((Bool) -> Void)? = nil
     @State private var copiedTextNotice = false
@@ -196,31 +214,32 @@ struct FloatingPillView: View {
                         .font(.system(size: 11, weight: .bold))
 
                     if let item = model.history.first {
-                        Text("−\(model.formattedSize(item.savedBytes))")
+                        let isConversion = item.kind == .imageFile && item.resultBytes >= item.originalBytes
+                        Text(isConversion ? L10n.tr("格式转换") : "−\(model.formattedSize(item.savedBytes))")
                             .font(.system(size: 10.5, weight: .bold, design: .rounded))
                             .monospacedDigit()
                             .contentTransition(.numericText())
-                            .foregroundStyle(Color.accentColor)
-                            .padding(.horizontal, 5.5)
+                            .foregroundStyle(DesignTokens.emerald)
+                            .padding(.horizontal, 6)
                             .padding(.vertical, 1.5)
-                            .background(Color.accentColor.opacity(0.14), in: Capsule())
+                            .background(DesignTokens.emerald.opacity(0.16), in: Capsule())
                             .overlay(
                                 Capsule()
-                                    .strokeBorder(Color.accentColor.opacity(0.28), lineWidth: 0.5)
+                                    .strokeBorder(DesignTokens.emerald.opacity(0.32), lineWidth: 0.5)
                             )
                     }
                 }
 
                 if let outputURL {
                     Text(L10n.tr("直接拖拽放入微信/邮件 · %@", outputURL.lastPathComponent))
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(DesignTokens.floatingSecondaryText)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
-                } else {
+                } else if model.history.first?.kind == .clipboardImage {
                     Text(L10n.tr("已替换剪贴板 · 按 ⌘V 立即粘贴"))
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(DesignTokens.floatingSecondaryText)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                 }
@@ -297,18 +316,8 @@ struct FloatingPillView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [DesignTokens.panelTopBorder, DesignTokens.panelBottomBorder],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 1
-                )
-        )
+        .floatingSurface(cornerRadius: 16)
+        .padding(usesCanvasPadding ? 14 : 0)
         .onHover { hovering in
             onHoverChanged?(hovering)
         }

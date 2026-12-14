@@ -30,6 +30,32 @@ final class PurchaseManager: ObservableObject {
     @Published private(set) var isPro = false
     @Published private(set) var isLoadingProducts = false
     @Published private(set) var isPurchasing = false
+    private var hasVerifiedEntitlement = false
+
+    #if DEBUG
+    static let debugSimulatedProKey = "DropSqueeze.DebugSimulatedPro"
+    static var isRunningUnderTests: Bool {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    }
+
+    @Published var isDebugProOverrideEnabled = false {
+        didSet {
+            guard oldValue != isDebugProOverrideEnabled else { return }
+            if !Self.isRunningUnderTests {
+                UserDefaults.standard.set(isDebugProOverrideEnabled, forKey: Self.debugSimulatedProKey)
+            }
+            applyEffectiveEntitlement()
+        }
+    }
+
+    init() {
+        if !Self.isRunningUnderTests {
+            let saved = UserDefaults.standard.bool(forKey: Self.debugSimulatedProKey)
+            self.isDebugProOverrideEnabled = saved
+            self.isPro = saved
+        }
+    }
+    #endif
     private struct PurchaseStatus {
         let key: String
         let error: Error?
@@ -140,16 +166,32 @@ final class PurchaseManager: ObservableObject {
     }
 
     func refreshEntitlements() async {
+        let now = Date()
         var hasProEntitlement = false
         for await result in Transaction.currentEntitlements {
             guard case .verified(let transaction) = result else { continue }
-            if ProProductID.all.contains(transaction.productID) {
-                hasProEntitlement = true
+            guard ProProductID.all.contains(transaction.productID),
+                  transaction.revocationDate == nil,
+                  !transaction.isUpgraded,
+                  transaction.expirationDate.map({ $0 > now }) ?? true else {
+                continue
             }
+            hasProEntitlement = true
         }
-        guard isPro != hasProEntitlement else { return }
-        isPro = hasProEntitlement
-        onEntitlementChanged?(hasProEntitlement)
+        hasVerifiedEntitlement = hasProEntitlement
+        applyEffectiveEntitlement()
+    }
+
+    private func applyEffectiveEntitlement() {
+        let effectivePro: Bool
+        #if DEBUG
+        effectivePro = hasVerifiedEntitlement || isDebugProOverrideEnabled
+        #else
+        effectivePro = hasVerifiedEntitlement
+        #endif
+        guard isPro != effectivePro else { return }
+        isPro = effectivePro
+        onEntitlementChanged?(effectivePro)
     }
 
     private func handleTransactionUpdate(_ result: VerificationResult<Transaction>) async {

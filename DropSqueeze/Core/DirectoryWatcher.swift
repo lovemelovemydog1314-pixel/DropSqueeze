@@ -40,23 +40,78 @@ final class DirectoryWatcher {
         var path: String { event.url.path }
     }
 
+    private final class WeakWatcherBox: @unchecked Sendable {
+        weak var watcher: DirectoryWatcher?
+        init(_ watcher: DirectoryWatcher) {
+            self.watcher = watcher
+        }
+    }
+
+    private final class WatcherCleanupBox: @unchecked Sendable {
+        var eventStream: FSEventStreamRef?
+        var initialScan: Task<[String: FileStamp]?, Never>?
+        var debounceWork: DispatchWorkItem?
+        var retryWork: DispatchWorkItem?
+        var deliveryTask: Task<Void, Never>?
+        var weakBox: WeakWatcherBox?
+
+        deinit {
+            weakBox?.watcher = nil
+            initialScan?.cancel()
+            debounceWork?.cancel()
+            retryWork?.cancel()
+            deliveryTask?.cancel()
+            if let stream = eventStream {
+                if Thread.isMainThread {
+                    FSEventStreamStop(stream)
+                    FSEventStreamInvalidate(stream)
+                    FSEventStreamRelease(stream)
+                } else {
+                    DispatchQueue.main.async {
+                        FSEventStreamStop(stream)
+                        FSEventStreamInvalidate(stream)
+                        FSEventStreamRelease(stream)
+                    }
+                }
+            }
+        }
+    }
+
     private let directoryURL: URL
     private let rule: FolderWatchRule
     private let onNewFiles: Handler
     private let retryDelays: [TimeInterval]
-    private var eventStream: FSEventStreamRef?
-    private var debounceWork: DispatchWorkItem?
-    private var retryWork: DispatchWorkItem?
+    private let resources = WatcherCleanupBox()
     private var knownFiles: [String: FileStamp] = [:]
     private var pendingFiles: [String: FileStamp] = [:]
     private var retryAttempts: [String: Int] = [:]
     private var retrySchedule: [String: Date] = [:]
     private var deliveryQueue: [Delivery] = []
-    private var deliveryTask: Task<Void, Never>?
     private var generation = 0
     private var scanVersion = 0
-    private var initialScan: Task<[String: FileStamp], Never>?
     private var initialChangedPaths: Set<String> = []
+    private var hasBaseline = false
+
+    private var eventStream: FSEventStreamRef? {
+        get { resources.eventStream }
+        set { resources.eventStream = newValue }
+    }
+    private var initialScan: Task<[String: FileStamp]?, Never>? {
+        get { resources.initialScan }
+        set { resources.initialScan = newValue }
+    }
+    private var debounceWork: DispatchWorkItem? {
+        get { resources.debounceWork }
+        set { resources.debounceWork = newValue }
+    }
+    private var retryWork: DispatchWorkItem? {
+        get { resources.retryWork }
+        set { resources.retryWork = newValue }
+    }
+    private var deliveryTask: Task<Void, Never>? {
+        get { resources.deliveryTask }
+        set { resources.deliveryTask = newValue }
+    }
 
     init(
         directoryURL: URL,
@@ -70,32 +125,30 @@ final class DirectoryWatcher {
         self.onNewFiles = onNewFiles
     }
 
-    deinit {
-        initialScan?.cancel()
-        debounceWork?.cancel()
-        retryWork?.cancel()
-        deliveryTask?.cancel()
-        if let eventStream {
-            FSEventStreamStop(eventStream)
-            FSEventStreamInvalidate(eventStream)
-            FSEventStreamRelease(eventStream)
-        }
-    }
-
     @discardableResult
     func start() -> Bool {
         guard eventStream == nil else { return true }
         generation += 1
+        hasBaseline = false
         let directory = directoryURL
         let scanRule = rule
         initialScan = Task.detached(priority: .utility) {
-            Self.currentCandidates(directoryURL: directory, rule: scanRule) ?? [:]
+            Self.currentCandidates(directoryURL: directory, rule: scanRule)
         }
+        let box = WeakWatcherBox(self)
+        resources.weakBox = box
         var context = FSEventStreamContext(
             version: 0,
-            info: UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque()),
-            retain: nil,
-            release: nil,
+            info: UnsafeMutableRawPointer(Unmanaged.passUnretained(box).toOpaque()),
+            retain: { info in
+                guard let info else { return nil }
+                _ = Unmanaged<WeakWatcherBox>.fromOpaque(info).retain()
+                return info
+            },
+            release: { info in
+                guard let info else { return }
+                Unmanaged<WeakWatcherBox>.fromOpaque(info).release()
+            },
             copyDescription: nil
         )
         let paths = [directoryURL.path] as CFArray
@@ -110,6 +163,7 @@ final class DirectoryWatcher {
         ) else {
             initialScan?.cancel()
             initialScan = nil
+            resources.weakBox = nil
             return false
         }
         FSEventStreamSetDispatchQueue(stream, DispatchQueue.main)
@@ -118,6 +172,7 @@ final class DirectoryWatcher {
             FSEventStreamRelease(stream)
             initialScan?.cancel()
             initialScan = nil
+            resources.weakBox = nil
             return false
         }
         eventStream = stream
@@ -131,6 +186,7 @@ final class DirectoryWatcher {
     func stop() {
         generation += 1
         scanVersion += 1
+        hasBaseline = false
         initialScan?.cancel()
         initialScan = nil
         initialChangedPaths.removeAll()
@@ -145,6 +201,7 @@ final class DirectoryWatcher {
         pendingFiles.removeAll()
         retryAttempts.removeAll()
         retrySchedule.removeAll()
+        resources.weakBox = nil
         guard let eventStream else { return }
         FSEventStreamStop(eventStream)
         FSEventStreamInvalidate(eventStream)
@@ -154,7 +211,7 @@ final class DirectoryWatcher {
 
     private static let handleEvent: FSEventStreamCallback = { _, info, numEvents, pathsPointer, flagsPointer, _ in
         guard let info else { return }
-        let watcher = Unmanaged<DirectoryWatcher>.fromOpaque(info).takeUnretainedValue()
+        let box = Unmanaged<WeakWatcherBox>.fromOpaque(info).takeUnretainedValue()
         let paths = unsafeBitCast(pathsPointer, to: NSArray.self) as? [String] ?? []
         let flags = Array(UnsafeBufferPointer(start: flagsPointer, count: min(numEvents, paths.count)))
         let changedFiles = zip(paths, flags).compactMap { path, flag -> String? in
@@ -162,7 +219,8 @@ final class DirectoryWatcher {
                 ? DirectoryWatcher.normalizedPath(path)
                 : nil
         }
-        Task { @MainActor in
+        MainActor.assumeIsolated {
+            guard let watcher = box.watcher else { return }
             if watcher.initialScan != nil { watcher.initialChangedPaths.formUnion(changedFiles) }
             watcher.scheduleScan()
         }
@@ -176,11 +234,16 @@ final class DirectoryWatcher {
         guard let initialScan else { return }
         let baseline = await initialScan.value
         guard currentGeneration == generation, self.initialScan != nil else { return }
-        knownFiles = baseline.filter { path, _ in
-            !initialChangedPaths.contains(Self.normalizedPath(path))
+        self.initialScan = nil
+        if let baseline {
+            knownFiles = baseline.filter { path, _ in
+                !initialChangedPaths.contains(Self.normalizedPath(path))
+            }
+            hasBaseline = true
+        } else {
+            hasBaseline = false
         }
         initialChangedPaths.removeAll()
-        self.initialScan = nil
     }
 
     private func scheduleScan() {
@@ -206,6 +269,11 @@ final class DirectoryWatcher {
             Self.currentCandidates(directoryURL: directory, rule: scanRule)
         }.value
         guard currentGeneration == generation, version == scanVersion, let current else { return }
+        if !hasBaseline {
+            knownFiles = current
+            hasBaseline = true
+            return
+        }
         knownFiles = knownFiles.filter { current[$0.key] != nil }
         retryAttempts = retryAttempts.filter { current[$0.key] != nil }
         retrySchedule = retrySchedule.filter { current[$0.key] != nil }

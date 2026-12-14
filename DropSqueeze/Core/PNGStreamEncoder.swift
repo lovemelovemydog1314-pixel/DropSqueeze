@@ -405,7 +405,7 @@ enum PNGStreamEncoder {
             appendChunk(&png, type: "sRGB", payload: Data([0]))
         }
 
-        if let dpiX, let dpiY, dpiX > 0, dpiY > 0 {
+        if let dpiX, let dpiY, (1...100_000).contains(dpiX), (1...100_000).contains(dpiY) {
             let ppmX = UInt32((Double(dpiX) * 39.37007874).rounded())
             let ppmY = UInt32((Double(dpiY) * 39.37007874).rounded())
             var phys = Data(capacity: 9)

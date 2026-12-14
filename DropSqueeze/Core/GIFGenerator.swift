@@ -202,7 +202,7 @@ enum GIFGenerator {
         let ciTransform = CGAffineTransform(a: t.a, b: -t.b, c: -t.c, d: t.d, tx: 0, ty: 0)
 
         while let sampleBuffer = output.copyNextSampleBuffer() {
-            if cancellation?.isCancelled == true { throw GIFGenerationError.cancelled }
+            if cancellation?.isCancelled == true || Task.isCancelled { throw GIFGenerationError.cancelled }
             let presentationTime = CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds - startSeconds
             guard presentationTime.isFinite, presentationTime >= -frameInterval / 2 else { continue }
             if presentationTime > durationSeconds { break }
@@ -235,7 +235,7 @@ enum GIFGenerator {
             extractedFrames.append((last.image, max(0.02, max(frameInterval, durationSeconds - last.time))))
         }
 
-        if cancellation?.isCancelled == true || reader.status == .cancelled { throw GIFGenerationError.cancelled }
+        if cancellation?.isCancelled == true || Task.isCancelled || reader.status == .cancelled { throw GIFGenerationError.cancelled }
         if reader.status == .failed {
             throw GIFGenerationError.readerUnavailable(reader.error?.localizedDescription ?? "无法读取视频画面")
         }
@@ -251,7 +251,7 @@ enum GIFGenerator {
             var decodingFailed = false
 
             for (idx, frame) in extractedFrames.enumerated() {
-                if cancellation?.isCancelled == true { throw GIFGenerationError.cancelled }
+                if cancellation?.isCancelled == true || Task.isCancelled { throw GIFGenerationError.cancelled }
                 guard frame.image.width == targetWidth,
                       frame.image.height == targetHeight,
                       let decoded = PNGQuantizer.decodeUnpremultipliedRGBA8(cgImage: frame.image),
@@ -297,14 +297,15 @@ enum GIFGenerator {
             )
         }
 
-        let sourceSize = try fileManager.attributesOfItem(atPath: inputURL.path)[.size] as? NSNumber
+        let resolvedInputURL = inputURL.resolvingSymlinksInPath()
+        let sourceSize = try fileManager.attributesOfItem(atPath: resolvedInputURL.path)[.size] as? NSNumber
         let resultSize = try fileManager.attributesOfItem(atPath: temporaryURL.path)[.size] as? NSNumber
         guard let sourceSize, let resultSize,
-              !requiresSmallerOutput || resultSize.intValue < sourceSize.intValue else {
+              !requiresSmallerOutput || resultSize.int64Value < sourceSize.int64Value else {
             throw GIFGenerationError.outputNotSmaller
         }
 
-        if cancellation?.isCancelled == true { throw GIFGenerationError.cancelled }
+        if cancellation?.isCancelled == true || Task.isCancelled { throw GIFGenerationError.cancelled }
         let stem = inputURL.deletingPathExtension().lastPathComponent
         let outputURL = try SidecarOutput.publish(temporaryURL, stem: stem, tag: "-" + outputSuffix, extension: "gif")
         onProgress?(1.0)
@@ -330,7 +331,7 @@ enum GIFGenerator {
         CGImageDestinationSetProperties(destination, globalProperties as CFDictionary)
 
         for (index, frame) in frames.enumerated() {
-            if cancellation?.isCancelled == true { throw GIFGenerationError.cancelled }
+            if cancellation?.isCancelled == true || Task.isCancelled { throw GIFGenerationError.cancelled }
             let clampedDelay = max(0.02, frame.delay)
             let frameProperties: [CFString: Any] = [
                 kCGImagePropertyGIFDictionary: [

@@ -1,7 +1,7 @@
 /* DropSqueeze Localizable.strings (pt-BR) */
 
 "%0.2f 秒" = "%0.2f sec";
-"%@ · 配置已删除" = "%@ · Proarquivo excluído";
+"%@ · 配置已删除" = "%@ · Perfil excluído";
 "%@ – %@ · 共 %@" = "%@ – %@ · Total %@";
 "%@ 等 %d 个文件" = "Arquivos %@ e %d no total";
 "%@已省 %d%%：%@" = "%@ salvo %d%%: %@";
@@ -55,7 +55,7 @@
 "Retina 缩放配置需要 DropSqueeze Pro" = "O redimensionamento de Retina requer DropSqueeze Pro";
 "SVG 压缩校验未通过，已保留原文件" = "verificação de compactação SVG falhou; original preservado";
 "SVG 结构无法解析，已保留原文件" = "Não foi possível analisar SVG; falha na codificação original preservada";
-"SVG 编码失败" = "SVG";
+"SVG 编码失败" = "Falha ao codificar SVG";
 "items_unit" = "itens";
 "macOS 极速静默媒体压缩" = "Compressor multimídia silencioso para macOS";
 "一次性买断，终生使用" = "Compra única, acesso vitalício";
@@ -650,3 +650,21 @@
 "隐藏压缩舱 (Esc / %@)" = "Ocultar Drop Zone (Esc / %@)";
 "默认" = "Padrão";
 "默认输出方式" = "Saída padrão";
+"临时缓存占用" = "Cache temporário";
+"清理缓存" = "Limpar cache";
+"自动清理策略" = "Limpeza automática";
+"缓存容量上限" = "Limite de cache";
+"退出时清理" = "Ao sair";
+"保留 24 小时" = "Manter 24 horas";
+"保留 3 天" = "Manter 3 dias";
+"保留 7 天" = "Manter 7 dias";
+"自动清理暂存与撤销备份，不影响原文件及已保存结果。" = "Remove automaticamente arquivos temporários e backups de desfazer sem afetar originais ou resultados salvos.";
+"已清理缓存，释放 %@" = "Cache limpo, %@ liberados";
+"临时缓存已清空" = "O cache temporário está vazio";
+"清除全部" = "Limpar tudo";
+"清除全部结果" = "Limpar todos os resultados";
+"移除此项" = "Remover item";
+"切换为「%@」？" = "Alternar para \"%@\"?";
+"当前已有 %d 个压缩结果，将基于原素材重新压缩。" = "Já existem %d resultados comprimidos. A recompressão usará os originais.";
+"仅切换" = "Apenas alternar";
+"重新压缩" = "Recomprimir";

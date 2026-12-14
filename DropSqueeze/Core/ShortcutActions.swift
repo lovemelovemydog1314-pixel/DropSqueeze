@@ -135,8 +135,8 @@ struct CompressMediaFilesIntent: AppIntent {
                 createdTempInputDir = true
             }
             let ext = file.type?.preferredFilenameExtension ?? "bin"
-            let baseName = file.filename.isEmpty ? UUID().uuidString : file.filename
-            let filename = (baseName as NSString).pathExtension.isEmpty ? "\(baseName).\(ext)" : baseName
+            let sanitized = Self.sanitizedFilename(file.filename)
+            let filename = (sanitized as NSString).pathExtension.isEmpty ? "\(sanitized).\(ext)" : sanitized
             let tempURL = tempInputDir.appendingPathComponent("\(UUID().uuidString)-\(filename)")
             try file.data.write(to: tempURL, options: .atomic)
             return tempURL
@@ -153,12 +153,12 @@ struct CompressMediaFilesIntent: AppIntent {
         let scopedOutputFolder = outputDestination == .appDefault
             ? await MainActor.run { AppModel.shared?.outputFolderURL }
             : nil
-        let outputs = try outputURLs.map { url -> IntentFile in
-            let stageDir = FileManager.default.temporaryDirectory
-                .appendingPathComponent("dropsqueeze-shortcut-output-\(UUID().uuidString)", isDirectory: true)
-            do {
-                try FileManager.default.createDirectory(at: stageDir, withIntermediateDirectories: true)
-                let stagedURL = stageDir.appendingPathComponent(url.lastPathComponent)
+        var createdStagedURLs: [URL] = []
+        do {
+            let outputs = try outputURLs.map { url -> IntentFile in
+                let sanitizedName = Self.sanitizedFilename(url.lastPathComponent)
+                let stagedURL = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("dropsqueeze-shortcut-output-\(UUID().uuidString)-\(sanitizedName)")
                 let startedFolder = scopedOutputFolder?.startAccessingSecurityScopedResource() ?? false
                 let startedFile = url.startAccessingSecurityScopedResource()
                 defer {
@@ -166,6 +166,7 @@ struct CompressMediaFilesIntent: AppIntent {
                     if startedFolder { scopedOutputFolder?.stopAccessingSecurityScopedResource() }
                 }
                 try FileManager.default.copyItem(at: url, to: stagedURL)
+                createdStagedURLs.append(stagedURL)
                 var file = IntentFile(
                     fileURL: stagedURL,
                     filename: url.lastPathComponent,
@@ -173,12 +174,27 @@ struct CompressMediaFilesIntent: AppIntent {
                 )
                 file.removedOnCompletion = true
                 return file
-            } catch {
-                try? FileManager.default.removeItem(at: stageDir)
-                throw error
             }
+            return .result(value: outputs)
+        } catch {
+            for stagedURL in createdStagedURLs {
+                try? FileManager.default.removeItem(at: stagedURL)
+            }
+            throw error
         }
-        return .result(value: outputs)
+    }
+
+    private static func sanitizedFilename(_ raw: String) -> String {
+        let last = (raw as NSString).lastPathComponent
+        let cleaned = last
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: ":", with: "_")
+            .replacingOccurrences(of: "\0", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.isEmpty || cleaned == "." || cleaned == ".." {
+            return UUID().uuidString
+        }
+        return cleaned
     }
 }
 
@@ -192,7 +208,15 @@ private enum ShortcutCompressionBridge {
         maximumImageSizeMB: Double?,
         outputDestination: CompressionOutputDestination
     ) async throws -> [URL] {
-        guard let model = AppModel.shared else { throw ShortcutIntentError.appUnavailable }
+        var model = AppModel.shared
+        if model == nil {
+            for _ in 0..<40 {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+                model = AppModel.shared
+                if model != nil { break }
+            }
+        }
+        guard let model else { throw ShortcutIntentError.appUnavailable }
         return try await model.compressShortcutFiles(
             urls,
             profileIdentifier: profileIdentifier,

@@ -189,10 +189,15 @@ enum DropSqueezeCLI {
             let arg = arguments[index]
             switch arg {
             case "--max-mb":
-                if index + 1 < arguments.count, let value = Double(arguments[index + 1]) {
-                    maxMB = value
-                    index += 1
+                guard index + 1 < arguments.count,
+                      let value = Double(arguments[index + 1]),
+                      value.isFinite,
+                      (0.1...5_000.0).contains(value) else {
+                    fputs("Error: --max-mb requires a number between 0.1 and 5000.\n", stderr)
+                    return 1
                 }
+                maxMB = value
+                index += 1
             case "--webp":
                 useWebP = true
             case "--lossless-png":
@@ -220,6 +225,17 @@ enum DropSqueezeCLI {
             let ext = inputURL.pathExtension.lowercased()
             do {
                 if ["mov", "mp4", "m4v"].contains(ext) {
+                    let videoMaxMB: Int?
+                    if let maxMB {
+                        let rounded = Int(maxMB.rounded(.up))
+                        guard (1...5_000).contains(rounded) else {
+                            fputs("Error: video --max-mb must be between 1 and 5000 MB.\n", stderr)
+                            return 1
+                        }
+                        videoMaxMB = rounded
+                    } else {
+                        videoMaxMB = nil
+                    }
                     let outputURL = try await VideoTranscoder.transcodeToSmallerMP4(
                         inputURL,
                         preset: .standard720p,
@@ -227,7 +243,7 @@ enum DropSqueezeCLI {
                         bitrateTarget: .automatic,
                         maximumFrameRate: .original,
                         includesAudio: !muteVideo,
-                        maximumSizeMB: maxMB.map { Int($0.rounded(.up)) }
+                        maximumSizeMB: videoMaxMB
                     )
                     print("OK \(inputURL.lastPathComponent) -> \(outputURL.path)")
                 } else {
@@ -242,9 +258,7 @@ enum DropSqueezeCLI {
                         pngOptimizationMode: losslessPNG ? .lossless : .smartLossy
                     )
                     if let result = try ImageCompressor.compressFile(at: inputURL, options: options) {
-                        let outExt = UTType(result.typeIdentifier)?.preferredFilenameExtension ?? ext
-                        let outURL = inputURL.deletingPathExtension().appendingPathExtension("compressed.\(outExt)")
-                        try result.data.write(to: outURL, options: [.atomic])
+                        let outURL = try ImageCompressor.writeCompressedFile(result, beside: inputURL)
                         print("OK \(inputURL.lastPathComponent) (\(result.originalByteCount) -> \(result.data.count) bytes) -> \(outURL.path)")
                     } else {
                         print("SKIP \(inputURL.lastPathComponent) (already optimal)")

@@ -795,6 +795,8 @@ final class RulesSettings: ObservableObject {
     @Published private(set) var hapticFeedbackEnabled: Bool
     @Published private(set) var globalHotkeysEnabled: Bool
     @Published private(set) var preserveFolderStructure: Bool
+    @Published private(set) var cacheRetentionPolicy: CacheRetentionPolicy
+    @Published private(set) var cacheMaxSizeMB: CacheSizeLimit
     @Published private(set) var dropZoneDockPosition: DropZoneDockPosition
     @Published private(set) var dropZoneShakeToSummonEnabled: Bool
     @Published private(set) var dropZonePinned: Bool
@@ -841,6 +843,8 @@ final class RulesSettings: ObservableObject {
         hapticFeedbackEnabled = defaults.object(forKey: "hapticFeedbackEnabled") as? Bool ?? true
         globalHotkeysEnabled = defaults.object(forKey: "globalHotkeysEnabled") as? Bool ?? true
         preserveFolderStructure = defaults.object(forKey: "preserveFolderStructure") as? Bool ?? true
+        cacheRetentionPolicy = CacheRetentionPolicy(rawValue: defaults.string(forKey: "cacheRetentionPolicy") ?? "") ?? .oneDay
+        cacheMaxSizeMB = CacheSizeLimit(rawValue: defaults.integer(forKey: "cacheMaxSizeMB")) ?? .mb500
         dropZoneDockPosition = DropZoneDockPosition(rawValue: defaults.string(forKey: "dropZoneDockPosition") ?? "") ?? .topNotch
         dropZoneShakeToSummonEnabled = defaults.object(forKey: "dropZoneShakeToSummonEnabled") as? Bool ?? true
         dropZonePinned = defaults.object(forKey: "dropZonePinned") as? Bool ?? false
@@ -939,6 +943,16 @@ final class RulesSettings: ObservableObject {
     func setPreserveFolderStructure(_ enabled: Bool) {
         preserveFolderStructure = enabled
         defaults.set(enabled, forKey: "preserveFolderStructure")
+    }
+
+    func setCacheRetentionPolicy(_ policy: CacheRetentionPolicy) {
+        cacheRetentionPolicy = policy
+        defaults.set(policy.rawValue, forKey: "cacheRetentionPolicy")
+    }
+
+    func setCacheMaxSizeMB(_ limit: CacheSizeLimit) {
+        cacheMaxSizeMB = limit
+        defaults.set(limit.rawValue, forKey: "cacheMaxSizeMB")
     }
 
     func setDropZoneDockPosition(_ position: DropZoneDockPosition) {
@@ -1066,6 +1080,7 @@ final class RulesSettings: ObservableObject {
     func setVideoIncludesAudio(_ includesAudio: Bool) {
         videoIncludesAudio = includesAudio
         defaults.set(includesAudio, forKey: "videoIncludesAudio")
+        clearActiveScenarioIfManualChange()
     }
 
     func setVideoMaximumSizeMB(_ sizeMB: Int?) {
@@ -1185,6 +1200,7 @@ final class RulesSettings: ObservableObject {
             && videoCodecPreference == profile.videoCodecPreference
             && videoBitrateTarget == profile.videoBitrateTarget
             && videoFrameRate == profile.videoFrameRate
+            && videoIncludesAudio == profile.videoIncludesAudio
             && videoMaximumSizeMB == profile.videoMaximumSizeMB
     }
 

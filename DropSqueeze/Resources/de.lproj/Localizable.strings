@@ -1,7 +1,7 @@
 /* DropSqueeze Localizable.strings (de) */
 
 "%0.2f 秒" = "%0.2f Sek.";
-"%@ · 配置已删除" = "%@ · ProDatei gelöscht";
+"%@ · 配置已删除" = "%@ · Profil gelöscht";
 "%@ – %@ · 共 %@" = "%@ – %@ · Gesamt %@";
 "%@ 等 %d 个文件" = "%@- und %d-Dateien insgesamt";
 "%@已省 %d%%：%@" = "%@ gespeichert %d%%: %@";
@@ -650,3 +650,21 @@
 "隐藏压缩舱 (Esc / %@)" = "Drop Zone ausblenden (Esc / %@)";
 "默认" = "Standard";
 "默认输出方式" = "Standardausgabe";
+"临时缓存占用" = "Temporärer Cache";
+"清理缓存" = "Cache leeren";
+"自动清理策略" = "Auto-Bereinigung";
+"缓存容量上限" = "Max. Cache-Größe";
+"退出时清理" = "Beim Beenden";
+"保留 24 小时" = "24 Stunden behalten";
+"保留 3 天" = "3 Tage behalten";
+"保留 7 天" = "7 Tage behalten";
+"自动清理暂存与撤销备份，不影响原文件及已保存结果。" = "Bereinigt automatisch Zwischenspeicher und Rückgängig-Backups, ohne Originale oder gespeicherte Ergebnisse zu verändern.";
+"已清理缓存，释放 %@" = "Cache geleert, %@ freigegeben";
+"临时缓存已清空" = "Temporärer Cache ist leer";
+"清除全部" = "Alle entfernen";
+"清除全部结果" = "Alle Ergebnisse entfernen";
+"移除此项" = "Eintrag entfernen";
+"切换为「%@」？" = "Zu „%@“ wechseln?";
+"当前已有 %d 个压缩结果，将基于原素材重新压缩。" = "%d komprimierte Dateien vorhanden. Es wird aus den Originalen neu komprimiert.";
+"仅切换" = "Nur wechseln";
+"重新压缩" = "Neu komprimieren";

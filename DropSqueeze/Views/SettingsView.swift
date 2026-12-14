@@ -13,6 +13,7 @@ struct SettingsView: View {
     @State private var showingAdvancedCompression = false
     @State private var showingAdvancedAutomation = false
     @State private var showingOpenSourceLicenses = false
+    @State private var activeHotkeyRecorderID: String?
     @FocusState private var isImageMaxSizeFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -365,6 +366,11 @@ struct SettingsView: View {
                             settings.setVideoMaximumSizeMB(nil)
                             return
                         }
+                        guard requestedSize >= 1 else {
+                            videoMaximumSizeText = ""
+                            settings.setVideoMaximumSizeMB(nil)
+                            return
+                        }
                         let boundedSize = min(requestedSize, 5_000)
                         if boundedSize != requestedSize {
                             videoMaximumSizeText = String(boundedSize)
@@ -488,20 +494,22 @@ struct SettingsView: View {
                 if settings.globalHotkeysEnabled {
                     VStack(spacing: 6) {
                         HotKeyRecorderRow(
+                            recorderID: "toggleDropZone",
+                            activeRecorderID: $activeHotkeyRecorderID,
                             title: L10n.tr("唤出 / 收起压缩舱"),
                             shortcut: settings.toggleDropZoneShortcut,
                             defaultShortcut: .defaultToggleDropZone,
                             hasConflict: model.toggleDropZoneHotkeyConflict,
-                            onRecordingChanged: { model.setHotkeysSuspended($0) },
                             onShortcutChanged: { model.setToggleDropZoneShortcut($0) }
                         )
 
                         HotKeyRecorderRow(
+                            recorderID: "compressClipboard",
+                            activeRecorderID: $activeHotkeyRecorderID,
                             title: L10n.tr("压缩剪贴板"),
                             shortcut: settings.compressClipboardShortcut,
                             defaultShortcut: .defaultCompressClipboard,
                             hasConflict: model.compressClipboardHotkeyConflict,
-                            onRecordingChanged: { model.setHotkeysSuspended($0) },
                             onShortcutChanged: { model.setCompressClipboardShortcut($0) }
                         )
                     }
@@ -514,6 +522,13 @@ struct SettingsView: View {
             }
             .font(.system(size: 11))
             .animation(reduceMotion ? nil : DesignTokens.quickSpring, value: settings.globalHotkeysEnabled)
+            .onChange(of: activeHotkeyRecorderID) { newID in
+                model.setHotkeysSuspended(newID != nil)
+            }
+            .onDisappear {
+                activeHotkeyRecorderID = nil
+                model.setHotkeysSuspended(false)
+            }
         }
     }
 
@@ -702,9 +717,64 @@ struct SettingsView: View {
 
                 Divider().opacity(0.3)
 
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Text(L10n.tr("临时缓存占用"))
+                            .font(.system(size: 11, weight: .medium))
+                        Text(model.formattedSize(model.cacheSizeBytes))
+                            .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button(L10n.tr("清理缓存")) { model.clearAllCaches() }
+                            .buttonStyle(.softSurface(size: .mini))
+                            .disabled(model.cacheSizeBytes == 0)
+                    }
+
+                    HStack {
+                        Text(L10n.tr("自动清理策略"))
+                            .font(.system(size: 11, weight: .medium))
+                        Spacer()
+                        Picker("", selection: Binding(
+                            get: { settings.cacheRetentionPolicy },
+                            set: { model.setCacheRetentionPolicy($0) }
+                        )) {
+                            ForEach(CacheRetentionPolicy.allCases) { policy in
+                                Text(L10n.tr(policy.title)).tag(policy)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .frame(width: 150)
+                    }
+
+                    HStack {
+                        Text(L10n.tr("缓存容量上限"))
+                            .font(.system(size: 11, weight: .medium))
+                        Spacer()
+                        Picker("", selection: Binding(
+                            get: { settings.cacheMaxSizeMB },
+                            set: { model.setCacheMaxSizeMB($0) }
+                        )) {
+                            ForEach(CacheSizeLimit.allCases) { limit in
+                                Text(limit.title).tag(limit)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .frame(width: 150)
+                    }
+
+                    Text(L10n.tr("自动清理暂存与撤销备份，不影响原文件及已保存结果。"))
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.tertiary)
+                }
+
+                Divider().opacity(0.3)
+
                 Text(L10n.tr("所有媒体运算 100% 在 Mac 本地完成；绝不上传任何图片、视频或剪贴板隐私。"))
                     .font(.system(size: 10))
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
 
                 HStack(spacing: 8) {
                     Button(L10n.tr("查看隐私声明")) { model.requestPrivacyPolicy() }
@@ -720,45 +790,66 @@ struct SettingsView: View {
                 }
             }
         }
+        .onAppear { model.refreshCacheSize() }
     }
 
     // MARK: - Pro Status Header
 
     private var proStatusHeader: some View {
-        HStack(spacing: 11) {
-            AppBrandIcon(size: 32)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 11) {
+                AppBrandIcon(size: 32)
 
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(purchaseManager.isPro ? L10n.tr("DropSqueeze Pro 已激活") : L10n.tr("DropSqueeze 免费版"))
-                        .font(.system(size: 12.5, weight: .bold))
-                    if purchaseManager.isPro {
-                        StatusBadge(title: "PRO", color: .accentColor)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(purchaseManager.isPro ? L10n.tr("DropSqueeze Pro 已激活") : L10n.tr("DropSqueeze 免费版"))
+                            .font(.system(size: 12.5, weight: .bold))
+                        if purchaseManager.isPro {
+                            StatusBadge(title: "PRO", color: .accentColor)
+                        }
                     }
+                    Text(purchaseManager.isPro ? L10n.tr("享有无限自动处理、PDF 重采样、多目录监控与全量高级规则") : L10n.tr("每日免费额度：图片 15 张 · 视频 3 个 · 单目录监控"))
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
                 }
-                Text(purchaseManager.isPro ? L10n.tr("享有无限自动处理、PDF 重采样、多目录监控与全量高级规则") : L10n.tr("每日免费额度：图片 15 张 · 视频 3 个 · 单目录监控"))
-                    .font(.system(size: 9.5))
-                    .foregroundStyle(.secondary)
+
+                Spacer()
+
+                if !purchaseManager.isPro {
+                    Button(L10n.tr("升级 Pro")) { model.requestPro(for: .general) }
+                        .buttonStyle(.softSurface(prominent: true, size: .small))
+                }
             }
 
-            Spacer()
+            #if DEBUG
+            if !PurchaseManager.isRunningUnderTests {
+                Divider().opacity(0.3)
 
-            if !purchaseManager.isPro {
-                Button(L10n.tr("升级 Pro")) { model.requestPro(for: .general) }
-                    .buttonStyle(.softSurface(prominent: true, size: .small))
+                HStack(spacing: 8) {
+                    StatusBadge(title: "DEBUG", color: .orange)
+                    Text("模拟 Pro 权限")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Toggle("", isOn: $purchaseManager.isDebugProOverrideEnabled)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+                }
             }
+            #endif
         }
-        .padding(11)
+        .padding(12)
         .background(
             purchaseManager.isPro
-                ? Color.accentColor.opacity(0.08)
-                : DesignTokens.cardFill,
-            in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+                ? Color.accentColor.opacity(0.11)
+                : DesignTokens.cardElevatedFill,
+            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(
-                    purchaseManager.isPro ? Color.accentColor.opacity(0.25) : DesignTokens.cardBorder,
+                    purchaseManager.isPro ? Color.accentColor.opacity(0.32) : DesignTokens.cardHoverBorder.opacity(0.7),
                     lineWidth: 1
                 )
         )
@@ -775,9 +866,9 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 7) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(Color.accentColor.opacity(0.12))
-                        .frame(width: 20, height: 20)
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.accentColor.opacity(0.15))
+                        .frame(width: 22, height: 22)
                     Image(systemName: icon)
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(Color.accentColor)
@@ -790,9 +881,9 @@ struct SettingsView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
-        .background(DesignTokens.cardFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(DesignTokens.cardFill, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .strokeBorder(DesignTokens.cardBorder, lineWidth: 1)
         )
     }
@@ -815,15 +906,19 @@ struct SettingsView: View {
 // MARK: - Hotkey Recorder Row
 
 struct HotKeyRecorderRow: View {
+    let recorderID: String
+    @Binding var activeRecorderID: String?
     let title: String
     let shortcut: HotKeyShortcut?
     let defaultShortcut: HotKeyShortcut
     let hasConflict: Bool
-    let onRecordingChanged: (Bool) -> Void
     let onShortcutChanged: (HotKeyShortcut?) -> Void
 
-    @State private var isRecording = false
     @State private var keyMonitor: Any?
+
+    private var isRecording: Bool {
+        activeRecorderID == recorderID
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -896,6 +991,17 @@ struct HotKeyRecorderRow: View {
             RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .strokeBorder(DesignTokens.cardBorder, lineWidth: 0.5)
         )
+        .onChange(of: activeRecorderID) { newID in
+            if newID != recorderID {
+                removeKeyMonitor()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
+            stopRecording()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            stopRecording()
+        }
         .onDisappear {
             stopRecording()
         }
@@ -909,8 +1015,8 @@ struct HotKeyRecorderRow: View {
     }
 
     private func startRecording() {
-        isRecording = true
-        onRecordingChanged(true)
+        activeRecorderID = recorderID
+        guard keyMonitor == nil else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             if event.keyCode == 53 && event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty {
                 stopRecording()
@@ -926,13 +1032,17 @@ struct HotKeyRecorderRow: View {
     }
 
     private func stopRecording() {
-        guard isRecording else { return }
-        isRecording = false
+        removeKeyMonitor()
+        if activeRecorderID == recorderID {
+            activeRecorderID = nil
+        }
+    }
+
+    private func removeKeyMonitor() {
         if let keyMonitor {
             NSEvent.removeMonitor(keyMonitor)
             self.keyMonitor = nil
         }
-        onRecordingChanged(false)
     }
 }
 
@@ -1064,7 +1174,10 @@ struct FolderRuleEditor: View {
                 HStack {
                     Spacer()
                     Button(L10n.tr("保存此目录规则")) {
-                        model.updateFolderRule(folder.id, rule: currentRuleForSaving())
+                        let normalized = currentRuleForSaving()
+                        rule = normalized
+                        maximumSizeText = normalized.maximumFileSizeMB.map(String.init) ?? ""
+                        model.updateFolderRule(folder.id, rule: normalized)
                         withAnimation(DesignTokens.quickSpring) {
                             justSavedRule = true
                         }
@@ -1146,6 +1259,7 @@ final class PrivacyPolicyWindowController: NSObject {
 
 struct PrivacyPolicyView: View {
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var l10n = LocalizationManager.shared
     var onClose: (() -> Void)?
 
     var body: some View {
@@ -1222,6 +1336,7 @@ struct PrivacyPolicyView: View {
 
 struct OpenSourceLicensesView: View {
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var l10n = LocalizationManager.shared
 
     private struct LicenseEntry: Identifiable {
         let id = UUID()

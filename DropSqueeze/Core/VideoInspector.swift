@@ -69,17 +69,21 @@ enum VideoInspector {
         let preferredTransform = try await primaryVideoTrack.load(.preferredTransform)
         let orientedBounds = CGRect(origin: .zero, size: naturalSize).applying(preferredTransform)
         let orientedSize = CGSize(width: abs(orientedBounds.width), height: abs(orientedBounds.height))
-        guard naturalSize.width > 0, naturalSize.height > 0,
-              orientedSize.width > 0, orientedSize.height > 0 else {
+        guard naturalSize.width.isFinite, naturalSize.height.isFinite,
+              orientedSize.width.isFinite, orientedSize.height.isFinite,
+              naturalSize.width > 0, naturalSize.height > 0,
+              orientedSize.width > 0, orientedSize.height > 0,
+              max(naturalSize.width, naturalSize.height) <= 32_768,
+              max(orientedSize.width, orientedSize.height) <= 32_768 else {
             throw VideoTranscodingError.cannotCreateExport
         }
 
         let nominalRate = Double(try await primaryVideoTrack.load(.nominalFrameRate))
-        let nominalFrameRate = (nominalRate.isFinite && nominalRate > 0) ? nominalRate : 30.0
+        let nominalFrameRate = (nominalRate.isFinite && nominalRate > 0) ? min(nominalRate, 240.0) : 30.0
 
         let estimatedVideoDataRate = Double(try await primaryVideoTrack.load(.estimatedDataRate))
         let sourceVideoBitrate = (estimatedVideoDataRate.isFinite && estimatedVideoDataRate > 0)
-            ? estimatedVideoDataRate
+            ? min(estimatedVideoDataRate, 1_000_000_000.0)
             : nil
 
         let formatDescriptions = try await primaryVideoTrack.load(.formatDescriptions)
@@ -116,7 +120,7 @@ enum VideoInspector {
         if let primaryAudio = audioTracks.first {
             let rate = Double(try await primaryAudio.load(.estimatedDataRate))
             if rate.isFinite && rate > 0 {
-                sourceAudioBitrate = rate
+                sourceAudioBitrate = min(rate, 10_000_000.0)
             }
             let audioFormats = try await primaryAudio.load(.formatDescriptions)
             if let audioDesc = audioFormats.first,

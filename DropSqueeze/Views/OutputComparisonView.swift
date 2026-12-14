@@ -11,7 +11,7 @@ enum ImageComparisonMode: String, CaseIterable, Identifiable {
 }
 
 @MainActor
-final class OutputComparisonWindowController: NSObject {
+final class OutputComparisonWindowController: NSObject, NSWindowDelegate {
     private let window: NSWindow
 
     override init() {
@@ -25,7 +25,12 @@ final class OutputComparisonWindowController: NSObject {
         super.init()
         window.title = L10n.tr("画质与细节对比")
         window.isReleasedWhenClosed = false
+        window.delegate = self
         window.center()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        window.contentViewController = nil
     }
 
     func show(item: HistoryItem) {
@@ -233,25 +238,33 @@ struct OutputComparisonView: View {
     }
 
     private func loadPreviews() {
+        releaseAccess()
         guard let sourceURL = item.resolvedSourceURL,
               let outputURL = item.resolvedOutputURL else { return }
         for url in [sourceURL, outputURL] where url.startAccessingSecurityScopedResource() {
             scopedURLs.append(url)
         }
 
+        let canReadSource = !HistoryItem.isTrashedURL(sourceURL) && FileManager.default.isReadableFile(atPath: sourceURL.path)
+        let canReadOutput = !HistoryItem.isTrashedURL(outputURL) && FileManager.default.isReadableFile(atPath: outputURL.path)
+
         if isVideo {
-            let source = AVPlayer(url: sourceURL)
-            let output = AVPlayer(url: outputURL)
-            source.isMuted = true
-            output.isMuted = true
-            sourcePlayer = source
-            outputPlayer = output
+            if canReadSource {
+                let source = AVPlayer(url: sourceURL)
+                source.isMuted = true
+                sourcePlayer = source
+            }
+            if canReadOutput {
+                let output = AVPlayer(url: outputURL)
+                output.isMuted = true
+                outputPlayer = output
+            }
         } else if isPDF {
-            sourcePDF = PDFDocument(url: sourceURL)
-            outputPDF = PDFDocument(url: outputURL)
+            if canReadSource { sourcePDF = PDFDocument(url: sourceURL) }
+            if canReadOutput { outputPDF = PDFDocument(url: outputURL) }
         } else {
-            sourceImage = NSImage(contentsOf: sourceURL)
-            outputImage = NSImage(contentsOf: outputURL)
+            if canReadSource { sourceImage = NSImage(contentsOf: sourceURL) }
+            if canReadOutput { outputImage = NSImage(contentsOf: outputURL) }
         }
     }
 

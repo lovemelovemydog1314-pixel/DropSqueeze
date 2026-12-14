@@ -58,7 +58,7 @@ enum DropZoneSnapLayout {
         let clamped = clampedRatio(verticalRatio)
         switch position {
         case .topNotch:
-            let topMargin: CGFloat = hasNotch ? 2 : 8
+            let topMargin: CGFloat = hasNotch ? 0 : 2
             let origin = NSPoint(
                 x: screenFrame.midX - size.width / 2,
                 y: visibleFrame.maxY - size.height - topMargin
@@ -68,12 +68,12 @@ enum DropZoneSnapLayout {
         case .leftEdge:
             let usableHeight = max(0, visibleFrame.height - size.height - 24)
             let y = visibleFrame.minY + 12 + usableHeight * CGFloat(clamped)
-            return NSRect(origin: NSPoint(x: visibleFrame.minX + 10, y: y), size: size)
+            return NSRect(origin: NSPoint(x: visibleFrame.minX, y: y), size: size)
 
         case .rightEdge:
             let usableHeight = max(0, visibleFrame.height - size.height - 24)
             let y = visibleFrame.minY + 12 + usableHeight * CGFloat(clamped)
-            return NSRect(origin: NSPoint(x: visibleFrame.maxX - size.width - 10, y: y), size: size)
+            return NSRect(origin: NSPoint(x: visibleFrame.maxX - size.width, y: y), size: size)
 
         case .floating:
             if let saved = savedFloatingTopLeft {
@@ -111,13 +111,32 @@ enum DropZoneSnapLayout {
             return NSRect(origin: NSPoint(x: visibleFrame.maxX - size.width, y: y), size: size)
 
         case .topNotch, .floating:
-            let size = NSSize(width: 120, height: 28)
-            let topMargin: CGFloat = hasNotch ? 2 : 6
+            let size = NSSize(width: 96, height: 22)
+            let topMargin: CGFloat = hasNotch ? 0 : 2
             let origin = NSPoint(
                 x: screenFrame.midX - size.width / 2,
                 y: visibleFrame.maxY - size.height - topMargin
             )
             return NSRect(origin: origin, size: size)
+        }
+    }
+}
+
+enum PendingDropZoneModeSwitch: Equatable {
+    case scenario(CompressionScenario)
+    case savedProfile(SavedCompressionProfile)
+    case toggleVideoAudio
+    case toggleStripMetadata
+
+    @MainActor var displayTitle: String {
+        switch self {
+        case .scenario(.balanced): return L10n.tr("均衡")
+        case .scenario(.messaging): return L10n.tr("更小")
+        case .scenario(.highQuality): return L10n.tr("高画质")
+        case .scenario(let scenario): return L10n.tr(scenario.title)
+        case .savedProfile(let profile): return profile.name
+        case .toggleVideoAudio: return L10n.tr("视频移除音轨（静音）")
+        case .toggleStripMetadata: return L10n.tr("移除隐私元数据 (EXIF/GPS)")
         }
     }
 }
@@ -130,9 +149,75 @@ final class DropPodControllerState: ObservableObject {
     @Published var isDropTargeted = false
     @Published var activeModifierMode: DropModifierMode = .standard
     @Published var isHovered = false
+    @Published var isPeekHovered = false
     @Published var isNotchAttached = false
     @Published var isBatchExpanded = false
     @Published var snappingPreviewEdge: DropZoneDockPosition?
+    @Published var pendingModeSwitch: PendingDropZoneModeSwitch?
+
+    func requestModeSwitch(_ action: PendingDropZoneModeSwitch, model: AppModel) {
+        switch action {
+        case .scenario(let scenario):
+            guard model.settings.activeScenario != scenario else { return }
+            if let feature = scenario.requiredProFeature, !model.purchaseManager.isPro {
+                model.requestPro(for: .feature(feature))
+                return
+            }
+        case .savedProfile(let profile):
+            guard model.settings.activeSavedProfile?.id != profile.id else { return }
+            if let feature = profile.requiredProFeature, !model.purchaseManager.isPro {
+                model.requestPro(for: .feature(feature))
+                return
+            }
+        case .toggleVideoAudio, .toggleStripMetadata:
+            break
+        }
+
+        if model.dropShelfItems.isEmpty {
+            executeModeSwitch(action, model: model, recompress: false)
+        } else {
+            pendingModeSwitch = action
+        }
+    }
+
+    func confirmModeSwitch(recompress: Bool, model: AppModel) {
+        guard let action = pendingModeSwitch else { return }
+        pendingModeSwitch = nil
+        executeModeSwitch(action, model: model, recompress: recompress)
+    }
+
+    func cancelModeSwitch() {
+        pendingModeSwitch = nil
+    }
+
+    private func executeModeSwitch(_ action: PendingDropZoneModeSwitch, model: AppModel, recompress: Bool) {
+        switch action {
+        case .scenario(let scenario):
+            if recompress {
+                model.applyScenarioAndRecompressIfNeeded(scenario)
+            } else {
+                model.applyCompressionScenario(scenario)
+            }
+        case .savedProfile(let profile):
+            if recompress {
+                model.applySavedProfileAndRecompressIfNeeded(profile)
+            } else {
+                model.applySavedProfile(profile)
+            }
+        case .toggleVideoAudio:
+            if recompress {
+                model.toggleVideoAudioAndRecompressIfNeeded()
+            } else {
+                model.settings.setVideoIncludesAudio(!model.settings.videoIncludesAudio)
+            }
+        case .toggleStripMetadata:
+            if recompress {
+                model.toggleStripMetadataAndRecompressIfNeeded()
+            } else {
+                model.settings.setStripImageMetadata(!model.settings.stripImageMetadata)
+            }
+        }
+    }
 }
 
 final class DropReceivingContainerView: NSView {
@@ -141,6 +226,10 @@ final class DropReceivingContainerView: NSView {
     private let onFilesDropped: ([URL], DropModifierMode) -> Void
     private let onPointerHoverChanged: (Bool) -> Void
     private var hoverTrackingArea: NSTrackingArea?
+    private var isDraggingInside = false
+    private var reportedHovering = false
+    var isSwappingCanvasFrame = false
+    var activeContentRect: NSRect = .zero
 
     init(
         hostedView: NSView,
@@ -175,6 +264,18 @@ final class DropReceivingContainerView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        if !isDraggingInside, !activeContentRect.isEmpty {
+            let localPoint = convert(point, from: superview)
+            let hitMarginX: CGFloat = podState.displayState == .peeking ? -8 : -4
+            let hitMarginY: CGFloat = podState.displayState == .peeking ? -6 : -4
+            if !activeContentRect.insetBy(dx: hitMarginX, dy: hitMarginY).contains(localPoint) {
+                return nil
+            }
+        }
+        return super.hitTest(point)
+    }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let hoverTrackingArea {
@@ -182,7 +283,7 @@ final class DropReceivingContainerView: NSView {
         }
         let area = NSTrackingArea(
             rect: .zero,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
             owner: self,
             userInfo: nil
         )
@@ -192,12 +293,41 @@ final class DropReceivingContainerView: NSView {
 
     override func mouseEntered(with event: NSEvent) {
         super.mouseEntered(with: event)
-        onPointerHoverChanged(true)
+        updatePointerHover(with: event)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        updatePointerHover(with: event)
     }
 
     override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
-        onPointerHoverChanged(false)
+        guard !isSwappingCanvasFrame else { return }
+        if reportedHovering {
+            reportedHovering = false
+            onPointerHoverChanged(false)
+        }
+    }
+
+    func resetHoverTrackingState() {
+        reportedHovering = false
+    }
+
+    private func updatePointerHover(with event: NSEvent) {
+        guard !isSwappingCanvasFrame else { return }
+        let localPoint = convert(event.locationInWindow, from: nil)
+        let inside: Bool
+        if activeContentRect.isEmpty {
+            inside = bounds.contains(localPoint)
+        } else {
+            let marginX: CGFloat = podState.displayState == .peeking ? -8 : -4
+            let marginY: CGFloat = podState.displayState == .peeking ? -6 : -4
+            inside = activeContentRect.insetBy(dx: marginX, dy: marginY).contains(localPoint)
+        }
+        guard inside != reportedHovering else { return }
+        reportedHovering = inside
+        onPointerHoverChanged(inside)
     }
 
     private static func normalizeNSURL(_ nsURL: NSURL) -> URL? {
@@ -263,18 +393,24 @@ final class DropReceivingContainerView: NSView {
         guard !isSelfDrag(sender) else { return [] }
         let urls = Self.extractFileURLs(from: sender.draggingPasteboard)
         guard !urls.isEmpty else { return [] }
+        isDraggingInside = true
         onDragSessionChanged(true)
         updateDragVisualState()
         return .copy
     }
 
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        guard !isSelfDrag(sender) else { return [] }
+        guard !isSelfDrag(sender),
+              isDraggingInside,
+              !Self.extractFileURLs(from: sender.draggingPasteboard).isEmpty else {
+            return []
+        }
         updateDragVisualState()
         return .copy
     }
 
     override func draggingExited(_ sender: NSDraggingInfo?) {
+        isDraggingInside = false
         onDragSessionChanged(false)
         podState.isDropTargeted = false
     }
@@ -284,6 +420,7 @@ final class DropReceivingContainerView: NSView {
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        isDraggingInside = false
         guard !isSelfDrag(sender) else { return false }
         let urls = Self.extractFileURLs(from: sender.draggingPasteboard)
         guard !urls.isEmpty else { return false }
@@ -293,6 +430,7 @@ final class DropReceivingContainerView: NSView {
     }
 
     override func concludeDragOperation(_ sender: NSDraggingInfo?) {
+        isDraggingInside = false
         onDragSessionChanged(false)
         podState.isDropTargeted = false
     }
@@ -303,13 +441,50 @@ final class DropReceivingContainerView: NSView {
     }
 }
 
-private struct DropPodHeightPreferenceKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
+private struct DropPodContentFramePreferenceKey: PreferenceKey {
+    static var defaultValue: CGRect = .zero
 
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
         let next = nextValue()
-        if next > 0 {
+        if !next.isEmpty {
             value = next
+        }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func reportDropPodContentFrame(isActive: Bool, onChange: ((CGRect) -> Void)?) -> some View {
+        if #available(macOS 15.0, *) {
+            onGeometryChange(for: CGRect.self) { proxy in
+                isActive ? proxy.frame(in: .named("dropPodCanvas")).integral : .zero
+            } action: { rect in
+                if isActive, !rect.isEmpty {
+                    onChange?(rect)
+                }
+            }
+        } else {
+            background(
+                GeometryReader { proxy in
+                    Color.clear.preference(
+                        key: DropPodContentFramePreferenceKey.self,
+                        value: isActive ? proxy.frame(in: .named("dropPodCanvas")).integral : .zero
+                    )
+                }
+            )
+        }
+    }
+
+    @ViewBuilder
+    func observeLegacyDropPodContentFrame(_ onChange: ((CGRect) -> Void)?) -> some View {
+        if #available(macOS 15.0, *) {
+            self
+        } else {
+            onPreferenceChange(DropPodContentFramePreferenceKey.self) { rect in
+                if !rect.isEmpty {
+                    onChange?(rect)
+                }
+            }
         }
     }
 }
@@ -317,6 +492,10 @@ private struct DropPodHeightPreferenceKey: PreferenceKey {
 private final class DropZoneNSPanel: NSPanel {
     var onKeyAction: ((NSEvent) -> Bool)?
     override var canBecomeKey: Bool { true }
+
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
+    }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if onKeyAction?(event) == true {
@@ -337,9 +516,12 @@ private final class DropZoneNSPanel: NSPanel {
 
 @MainActor
 final class DropZonePanelController {
+    static let canvasShadowPadding: CGFloat = 16
+
     private let panel: DropZoneNSPanel
     private let model: AppModel
     private let podState = DropPodControllerState()
+    private weak var containerView: DropReceivingContainerView?
 
     private var globalDragMonitor: Any?
     private var globalMouseUpMonitor: Any?
@@ -353,32 +535,32 @@ final class DropZonePanelController {
 
     private var autoHideWorkItem: DispatchWorkItem?
     private var autoPeekWorkItem: DispatchWorkItem?
+    private var peekExpandDwellWorkItem: DispatchWorkItem?
+    private var canvasShrinkWorkItem: DispatchWorkItem?
     private var deferredDragResetWorkItem: DispatchWorkItem?
     private var shakeDetector = FileDragShakeDetector()
     private var temporarilyShownForDrag = false
     private var temporarilyShownAtCursor = false
     private var dragInProgress = false
     private var isDragSessionInsideWindow = false
-    private var isProgrammaticMove = false
-    private var isAnimatingPresentation = false
+    private var isOutgoingDragInProgress = false
+    private var programmaticMoveDepth = 0
+    private var isProgrammaticMove: Bool { programmaticMoveDepth > 0 }
     private var isUserDraggingWindow = false
     private var isTrackingMenu = false
     private var dropCountWhenShown = 0
     private var presentationGeneration = 0
     private var lastObservedDragChangeCount = NSPasteboard(name: .drag).changeCount
     private var activeFileDragChangeCount: Int?
-    private var copiedShortcutNoticeTrigger = UUID()
 
-    private var lastTargetPanelHeight: CGFloat = 178
-    private let panelWidth: CGFloat = 316
-    private let dragActiveHeight: CGFloat = 190
-    private let minimumHeight: CGFloat = 112
-    private let maximumHeight: CGFloat = 360
+    private let panelWidth: CGFloat = 324
+    private let expandedCanvasHeight: CGFloat = 384
     private let floatingTopLeftDefaultsKey = "DropSqueeze.DropZoneFloatingTopLeft"
 
     init(model: AppModel) {
         self.model = model
-        let initialSize = NSSize(width: panelWidth, height: 178)
+        let pad = Self.canvasShadowPadding
+        let initialSize = NSSize(width: panelWidth + pad * 2, height: expandedCanvasHeight + pad * 2)
         let panel = DropZoneNSPanel(
             contentRect: NSRect(origin: .zero, size: initialSize),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -390,7 +572,7 @@ final class DropZonePanelController {
         podState.isContentVisible = false
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.hasShadow = true
+        panel.hasShadow = false
         panel.isFloatingPanel = true
         panel.becomesKeyOnlyIfNeeded = true
         panel.level = .floating
@@ -401,10 +583,16 @@ final class DropZonePanelController {
         let dropZoneView = DropZoneView(
             model: model,
             podState: podState,
-            onPreferredHeightChanged: { [weak self] height in
-                DispatchQueue.main.async {
-                    self?.updatePanelHeight(height)
-                }
+            usesFloatingCanvasPadding: true,
+            onContentFrameChanged: { [weak self] swiftUIRect in
+                self?.updateActiveContentRect(swiftUIRect)
+            },
+            onDragOutBegan: { [weak self] in
+                guard let self else { return }
+                self.isOutgoingDragInProgress = true
+                self.lastObservedDragChangeCount = NSPasteboard(name: .drag).changeCount
+                self.activeFileDragChangeCount = nil
+                self.podState.isExternalFileDragActive = false
             },
             onDragOutCompleted: { [weak self] operation in
                 self?.handleDragOutCompleted(operation: operation)
@@ -432,6 +620,7 @@ final class DropZonePanelController {
                 self?.handlePointerHoverChanged(hovering)
             }
         )
+        self.containerView = containerView
         panel.contentView = containerView
         panel.onKeyAction = { [weak self] event in
             self?.handlePanelKeyEvent(event) ?? false
@@ -445,6 +634,8 @@ final class DropZonePanelController {
     deinit {
         autoHideWorkItem?.cancel()
         autoPeekWorkItem?.cancel()
+        peekExpandDwellWorkItem?.cancel()
+        canvasShrinkWorkItem?.cancel()
         deferredDragResetWorkItem?.cancel()
         if let globalDragMonitor { NSEvent.removeMonitor(globalDragMonitor) }
         if let globalMouseUpMonitor { NSEvent.removeMonitor(globalMouseUpMonitor) }
@@ -526,6 +717,8 @@ final class DropZonePanelController {
     func stop() {
         autoHideWorkItem?.cancel()
         autoPeekWorkItem?.cancel()
+        peekExpandDwellWorkItem?.cancel()
+        canvasShrinkWorkItem?.cancel()
         deferredDragResetWorkItem?.cancel()
         if let globalDragMonitor { NSEvent.removeMonitor(globalDragMonitor) }
         if let globalMouseUpMonitor { NSEvent.removeMonitor(globalMouseUpMonitor) }
@@ -601,6 +794,9 @@ final class DropZonePanelController {
                 if pinned {
                     self.autoHideWorkItem?.cancel()
                     self.autoPeekWorkItem?.cancel()
+                    if self.podState.displayState == .expanded {
+                        self.model.setDropZoneVisible(true)
+                    }
                 } else {
                     self.scheduleIdleCollapseOrHide()
                 }
@@ -617,12 +813,25 @@ final class DropZonePanelController {
             }
             .store(in: &cancellables)
 
+        podState.$pendingModeSwitch
+            .dropFirst()
+            .sink { [weak self] pending in
+                guard let self else { return }
+                if pending != nil {
+                    self.autoHideWorkItem?.cancel()
+                    self.autoPeekWorkItem?.cancel()
+                } else if !self.podState.isHovered && !self.isTrackingMenu && !self.isUserDraggingWindow {
+                    self.scheduleIdleCollapseOrHide()
+                }
+            }
+            .store(in: &cancellables)
+
         moveObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.didMoveNotification,
             object: panel,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in
+            MainActor.assumeIsolated {
                 self?.handlePanelDidMove()
             }
         }
@@ -681,12 +890,13 @@ final class DropZonePanelController {
               podState.displayState == .expanded,
               panel.isVisible else { return }
 
+        let logicalFrame = panel.frame.insetBy(dx: Self.canvasShadowPadding, dy: Self.canvasShadowPadding)
         if NSEvent.pressedMouseButtons & 1 != 0 {
             isUserDraggingWindow = true
             autoHideWorkItem?.cancel()
             autoPeekWorkItem?.cancel()
             if let screen = panel.screen ?? NSScreen.main ?? NSScreen.screens.first {
-                let snap = DropZoneSnapLayout.snapTarget(for: panel.frame, in: screen.visibleFrame)
+                let snap = DropZoneSnapLayout.snapTarget(for: logicalFrame, in: screen.visibleFrame)
                 let nextEdge: DropZoneDockPosition? = snap.position == .floating ? nil : snap.position
                 if nextEdge != podState.snappingPreviewEdge {
                     podState.snappingPreviewEdge = nextEdge
@@ -706,7 +916,8 @@ final class DropZonePanelController {
         podState.snappingPreviewEdge = nil
 
         guard let screen = panel.screen ?? NSScreen.main ?? NSScreen.screens.first else { return }
-        let snap = DropZoneSnapLayout.snapTarget(for: panel.frame, in: screen.visibleFrame)
+        let logicalFrame = panel.frame.insetBy(dx: Self.canvasShadowPadding, dy: Self.canvasShadowPadding)
+        let snap = DropZoneSnapLayout.snapTarget(for: logicalFrame, in: screen.visibleFrame)
         model.settings.setDropZoneEdgeVerticalRatio(snap.verticalRatio)
 
         if snap.position == .floating {
@@ -735,23 +946,50 @@ final class DropZonePanelController {
             autoHideWorkItem?.cancel()
             autoPeekWorkItem?.cancel()
             if podState.displayState == .peeking {
-                expandFromPeek()
+                withAnimation(reduceMotion ? nil : DesignTokens.quickSpring) {
+                    podState.isPeekHovered = true
+                }
+                schedulePeekExpandDwell()
             }
-        } else if !isTrackingMenu && !isUserDraggingWindow {
-            scheduleIdleCollapseOrHide()
+        } else {
+            peekExpandDwellWorkItem?.cancel()
+            peekExpandDwellWorkItem = nil
+            if podState.isPeekHovered {
+                withAnimation(reduceMotion ? nil : DesignTokens.quickSpring) {
+                    podState.isPeekHovered = false
+                }
+            }
+            if !isTrackingMenu && !isUserDraggingWindow {
+                scheduleIdleCollapseOrHide()
+            }
         }
     }
 
+    private func schedulePeekExpandDwell() {
+        peekExpandDwellWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self,
+                  self.podState.displayState == .peeking,
+                  self.podState.isHovered else { return }
+            self.expandFromPeek()
+        }
+        peekExpandDwellWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.09, execute: work)
+    }
+
     private func expandFromPeek() {
+        peekExpandDwellWorkItem?.cancel()
+        peekExpandDwellWorkItem = nil
         guard podState.displayState == .peeking else { return }
         autoPeekWorkItem?.cancel()
         autoHideWorkItem?.cancel()
+        podState.isPeekHovered = false
         presentExpandedAnimated()
     }
 
     private func scheduleIdleCollapseOrHide() {
         if temporarilyShownForDrag && !model.isDropZoneVisible && !model.settings.dropZonePinned {
-            scheduleAutoHideIfTemporary(delay: 4.5)
+            scheduleAutoHideIfTemporary(delay: 1.8)
             return
         }
         guard podState.displayState == .expanded,
@@ -763,10 +1001,11 @@ final class DropZonePanelController {
               !model.isRecompressingShelf,
               !dragInProgress,
               !isTrackingMenu,
-              !isUserDraggingWindow else { return }
+              !isUserDraggingWindow,
+              podState.pendingModeSwitch == nil else { return }
 
         autoPeekWorkItem?.cancel()
-        let delay: TimeInterval = model.dropShelfItems.isEmpty ? 0.75 : 2.6
+        let delay: TimeInterval = model.dropShelfItems.isEmpty ? 0.35 : 1.2
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             guard self.podState.displayState == .expanded,
@@ -778,6 +1017,7 @@ final class DropZonePanelController {
                   !self.model.isManualQueueRunning,
                   !self.model.isRecompressingShelf,
                   !self.dragInProgress,
+                  self.podState.pendingModeSwitch == nil,
                   self.model.settings.dropZoneAlwaysOnEdge,
                   self.model.settings.dropZoneDockPosition != .floating else { return }
             self.model.setDropZoneVisible(false)
@@ -793,6 +1033,17 @@ final class DropZonePanelController {
         guard podState.displayState == .expanded else { return false }
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let key = event.charactersIgnoringModifiers?.lowercased()
+
+        if podState.pendingModeSwitch != nil, flags.isEmpty {
+            if event.keyCode == 53 { // Escape
+                podState.cancelModeSwitch()
+                return true
+            }
+            if event.keyCode == 36 || event.keyCode == 76 { // Return / Enter
+                podState.confirmModeSwitch(recompress: true, model: model)
+                return true
+            }
+        }
 
         if flags == .command {
             if key == "v" {
@@ -833,15 +1084,15 @@ final class DropZonePanelController {
                 return true
             }
             if key == "1" {
-                model.applyScenarioAndRecompressIfNeeded(.balanced)
+                podState.requestModeSwitch(.scenario(.balanced), model: model)
                 return true
             }
             if key == "2" {
-                model.applyScenarioAndRecompressIfNeeded(.messaging)
+                podState.requestModeSwitch(.scenario(.messaging), model: model)
                 return true
             }
             if key == "3" {
-                model.applyScenarioAndRecompressIfNeeded(.highQuality)
+                podState.requestModeSwitch(.scenario(.highQuality), model: model)
                 return true
             }
         }
@@ -862,6 +1113,7 @@ final class DropZonePanelController {
     }
 
     private func handleGlobalDrag() {
+        guard !isOutgoingDragInProgress else { return }
         let dragPasteboard = NSPasteboard(name: .drag)
         if dragPasteboard.changeCount != lastObservedDragChangeCount {
             lastObservedDragChangeCount = dragPasteboard.changeCount
@@ -887,7 +1139,6 @@ final class DropZonePanelController {
             temporarilyShownAtCursor = true
             dragInProgress = true
             dropCountWhenShown = model.dropRequestCount
-            lastTargetPanelHeight = max(lastTargetPanelHeight, dragActiveHeight)
             podState.isExternalFileDragActive = true
             if model.settings.hapticFeedbackEnabled {
                 NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
@@ -905,7 +1156,6 @@ final class DropZonePanelController {
             temporarilyShownAtCursor = false
             dragInProgress = true
             dropCountWhenShown = model.dropRequestCount
-            lastTargetPanelHeight = max(lastTargetPanelHeight, dragActiveHeight)
             podState.isExternalFileDragActive = true
             presentExpandedAnimated(on: screen)
         } else {
@@ -930,6 +1180,7 @@ final class DropZonePanelController {
 
     private func handleGlobalMouseUp() {
         finishUserWindowDragIfNeeded()
+        isOutgoingDragInProgress = false
         activeFileDragChangeCount = nil
         shakeDetector.reset()
 
@@ -942,7 +1193,7 @@ final class DropZonePanelController {
             self.podState.activeModifierMode = .standard
             if self.temporarilyShownForDrag && self.dragInProgress {
                 self.dragInProgress = false
-                self.scheduleAutoHideIfTemporary(delay: 1.0, onlyIfNoDropAccepted: true)
+                self.scheduleAutoHideIfTemporary(delay: 0.45, onlyIfNoDropAccepted: true)
             }
         }
         deferredDragResetWorkItem = resetWork
@@ -964,7 +1215,7 @@ final class DropZonePanelController {
             podState.isExternalFileDragActive = false
             podState.activeModifierMode = .standard
             if temporarilyShownForDrag {
-                scheduleAutoHideIfTemporary(delay: 1.0, onlyIfNoDropAccepted: true)
+                scheduleAutoHideIfTemporary(delay: 0.45, onlyIfNoDropAccepted: true)
             } else {
                 scheduleIdleCollapseOrHide()
             }
@@ -984,12 +1235,13 @@ final class DropZonePanelController {
     }
 
     private func handleDragOutCompleted(operation: NSDragOperation) {
+        isOutgoingDragInProgress = false
         guard operation != [] else { return }
         if model.settings.hapticFeedbackEnabled {
             NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
         }
         if temporarilyShownForDrag {
-            scheduleAutoHideIfTemporary(delay: 0.55)
+            scheduleAutoHideIfTemporary(delay: 0.35)
         } else {
             scheduleIdleCollapseOrHide()
         }
@@ -999,7 +1251,8 @@ final class DropZonePanelController {
         autoHideWorkItem?.cancel()
         guard temporarilyShownForDrag,
               !model.isDropZoneVisible,
-              !model.settings.dropZonePinned else { return }
+              !model.settings.dropZonePinned,
+              podState.pendingModeSwitch == nil else { return }
 
         let work = DispatchWorkItem { [weak self] in
             guard let self,
@@ -1007,7 +1260,8 @@ final class DropZonePanelController {
                   !self.model.isDropZoneVisible,
                   !self.model.settings.dropZonePinned,
                   !self.model.isProcessing,
-                  !self.model.isManualQueueRunning else { return }
+                  !self.model.isManualQueueRunning,
+                  self.podState.pendingModeSwitch == nil else { return }
 
             if onlyIfNoDropAccepted && self.model.dropRequestCount != self.dropCountWhenShown {
                 return
@@ -1034,82 +1288,95 @@ final class DropZonePanelController {
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     }
 
+    private func updateActiveContentRect(_ swiftUIRect: CGRect) {
+        guard let containerView, !swiftUIRect.isEmpty else { return }
+        let containerHeight = containerView.bounds.height
+        guard containerHeight > 0 else { return }
+        let nextRect = NSRect(
+            x: swiftUIRect.minX,
+            y: max(0, containerHeight - swiftUIRect.maxY),
+            width: swiftUIRect.width,
+            height: swiftUIRect.height
+        )
+        if containerView.activeContentRect != nextRect {
+            containerView.activeContentRect = nextRect
+        }
+    }
+
+    private func setCanvasFrameSilently(_ rect: NSRect) {
+        containerView?.isSwappingCanvasFrame = true
+        programmaticMoveDepth += 1
+        panel.setFrame(rect, display: panel.isVisible)
+        programmaticMoveDepth = max(0, programmaticMoveDepth - 1)
+        containerView?.isSwappingCanvasFrame = false
+    }
+
+    private func expandedCanvasFrame(on requestedScreen: NSScreen? = nil, nearCursor: NSPoint? = nil) -> NSRect? {
+        let size = NSSize(width: panelWidth, height: expandedCanvasHeight)
+        guard let logical = expandedTargetFrame(size: size, on: requestedScreen, nearCursor: nearCursor) else {
+            return nil
+        }
+        return logical.insetBy(dx: -Self.canvasShadowPadding, dy: -Self.canvasShadowPadding)
+    }
+
+    private func peekingCanvasFrame(on requestedScreen: NSScreen? = nil) -> NSRect? {
+        guard let logicalPeeking = peekingTargetFrame(on: requestedScreen) else { return nil }
+        var peekingCanvas = logicalPeeking.insetBy(dx: -Self.canvasShadowPadding, dy: -Self.canvasShadowPadding)
+        if let expandedCanvas = expandedCanvasFrame(on: requestedScreen) {
+            switch model.settings.dropZoneDockPosition {
+            case .leftEdge:
+                peekingCanvas.origin.x = expandedCanvas.minX
+                peekingCanvas.origin.y = expandedCanvas.midY - peekingCanvas.height / 2
+            case .rightEdge:
+                peekingCanvas.origin.x = expandedCanvas.maxX - peekingCanvas.width
+                peekingCanvas.origin.y = expandedCanvas.midY - peekingCanvas.height / 2
+            case .topNotch:
+                peekingCanvas.origin.x = expandedCanvas.midX - peekingCanvas.width / 2
+                peekingCanvas.origin.y = expandedCanvas.maxY - peekingCanvas.height
+            case .floating:
+                break
+            }
+        }
+        return peekingCanvas
+    }
+
     private func presentExpandedAnimated(on requestedScreen: NSScreen? = nil, nearCursor: NSPoint? = nil) {
         presentationGeneration += 1
-        let generation = presentationGeneration
-        isAnimatingPresentation = true
+        canvasShrinkWorkItem?.cancel()
+        canvasShrinkWorkItem = nil
+        peekExpandDwellWorkItem?.cancel()
+        peekExpandDwellWorkItem = nil
 
-        let wasPeeking = (podState.displayState == .peeking)
-        podState.displayState = .expanded
+        guard let target = expandedCanvasFrame(on: requestedScreen, nearCursor: nearCursor) else { return }
 
-        let desiredHeight = temporarilyShownForDrag
-            ? max(lastTargetPanelHeight, dragActiveHeight)
-            : max(minimumHeight, lastTargetPanelHeight)
-        let desiredSize = NSSize(width: panelWidth, height: desiredHeight)
-        guard let target = expandedTargetFrame(size: desiredSize, on: requestedScreen, nearCursor: nearCursor) else {
-            isAnimatingPresentation = false
-            return
-        }
+        let wasHidden = !panel.isVisible || podState.displayState == .hidden
+        podState.isPeekHovered = false
 
-        if temporarilyShownForDrag {
-            // During active CoreDrag, keep panel frame stable for hit-testing and animate SwiftUI content inside.
-            isProgrammaticMove = true
-            panel.setFrame(target, display: true)
-            isProgrammaticMove = false
+        if wasHidden {
             podState.isContentVisible = reduceMotion
+            setCanvasFrameSilently(target)
             panel.alphaValue = 1.0
             panel.orderFrontRegardless()
+            podState.displayState = .expanded
             if !reduceMotion {
-                withAnimation(DesignTokens.bouncySpring) {
+                withAnimation(DesignTokens.smoothSpring) {
                     podState.isContentVisible = true
                 }
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) { [weak self] in
-                guard let self, self.presentationGeneration == generation else { return }
-                self.isAnimatingPresentation = false
-            }
             return
         }
 
-        let startFrame: NSRect
-        if wasPeeking {
-            startFrame = panel.frame
-        } else {
-            var offsetFrame = target
-            switch model.settings.dropZoneDockPosition {
-            case .leftEdge where nearCursor == nil: offsetFrame.origin.x -= 18
-            case .rightEdge where nearCursor == nil: offsetFrame.origin.x += 18
-            default: offsetFrame.origin.y += 12
-            }
-            startFrame = offsetFrame
-        }
-
-        isProgrammaticMove = true
-        panel.setFrame(startFrame, display: true)
-        if !wasPeeking {
-            panel.alphaValue = 0.0
-        }
+        // Expand canvas silently while the view is still at the anchored edge, then morph inside SwiftUI.
+        setCanvasFrameSilently(target)
+        panel.alphaValue = 1.0
         panel.orderFrontRegardless()
-        podState.isContentVisible = true
-
         if reduceMotion {
-            panel.setFrame(target, display: true)
-            panel.alphaValue = 1.0
-            isProgrammaticMove = false
-            isAnimatingPresentation = false
-            return
-        }
-
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = wasPeeking ? 0.24 : 0.28
-            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
-            panel.animator().setFrame(target, display: true)
-            panel.animator().alphaValue = 1.0
-        } completionHandler: { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self, self.presentationGeneration == generation else { return }
-                self.isProgrammaticMove = false
-                self.isAnimatingPresentation = false
+            podState.displayState = .expanded
+            podState.isContentVisible = true
+        } else {
+            withAnimation(DesignTokens.smoothSpring) {
+                podState.displayState = .expanded
+                podState.isContentVisible = true
             }
         }
     }
@@ -1117,80 +1384,83 @@ final class DropZonePanelController {
     private func transitionToPeekingAnimated(immediateIfHidden: Bool) {
         presentationGeneration += 1
         let generation = presentationGeneration
-        guard let target = peekingTargetFrame() else { return }
+        canvasShrinkWorkItem?.cancel()
+        canvasShrinkWorkItem = nil
+        peekExpandDwellWorkItem?.cancel()
+        peekExpandDwellWorkItem = nil
+
+        guard let target = peekingCanvasFrame() else { return }
 
         podState.isBatchExpanded = false
         podState.isHovered = false
+        podState.isPeekHovered = false
         podState.isExternalFileDragActive = false
         podState.isDropTargeted = false
+        podState.pendingModeSwitch = nil
 
         if !panel.isVisible || immediateIfHidden || reduceMotion {
             podState.displayState = .peeking
             podState.isContentVisible = true
-            isProgrammaticMove = true
-            panel.setFrame(target, display: true)
+            setCanvasFrameSilently(target)
             panel.alphaValue = 1.0
             panel.orderFrontRegardless()
-            isProgrammaticMove = false
-            isAnimatingPresentation = false
+            containerView?.resetHoverTrackingState()
             return
         }
 
-        isAnimatingPresentation = true
-        podState.displayState = .peeking
-        isProgrammaticMove = true
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.24
-            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
-            panel.animator().setFrame(target, display: true)
-            panel.animator().alphaValue = 1.0
-        } completionHandler: { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self, self.presentationGeneration == generation else { return }
-                self.isProgrammaticMove = false
-                self.isAnimatingPresentation = false
-            }
+        withAnimation(DesignTokens.quickSpring) {
+            podState.displayState = .peeking
+            podState.isContentVisible = true
         }
+
+        let shrinkWork = DispatchWorkItem { [weak self] in
+            guard let self,
+                  self.presentationGeneration == generation,
+                  self.podState.displayState == .peeking else { return }
+            self.setCanvasFrameSilently(target)
+            self.containerView?.resetHoverTrackingState()
+        }
+        canvasShrinkWorkItem = shrinkWork
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.38, execute: shrinkWork)
     }
 
     private func dismissPanelAnimated(completion: (() -> Void)? = nil) {
         presentationGeneration += 1
         let generation = presentationGeneration
+        canvasShrinkWorkItem?.cancel()
+        canvasShrinkWorkItem = nil
+        peekExpandDwellWorkItem?.cancel()
+        peekExpandDwellWorkItem = nil
+
         podState.displayState = .hidden
-        podState.isContentVisible = false
+        podState.isPeekHovered = false
+        podState.pendingModeSwitch = nil
+
         guard panel.isVisible else {
+            podState.isContentVisible = false
             panel.orderOut(nil)
             completion?()
             return
         }
         if reduceMotion {
+            podState.isContentVisible = false
             panel.orderOut(nil)
             completion?()
             return
         }
-        isAnimatingPresentation = true
-        var endFrame = panel.frame
-        switch model.settings.dropZoneDockPosition {
-        case .leftEdge where !temporarilyShownAtCursor:
-            endFrame.origin.x -= 14
-        case .rightEdge where !temporarilyShownAtCursor:
-            endFrame.origin.x += 14
-        default:
-            endFrame.origin.y += 8
-        }
 
-        isProgrammaticMove = true
+        withAnimation(DesignTokens.quickSpring) {
+            podState.isContentVisible = false
+        }
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.18
             context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            panel.animator().setFrame(endFrame, display: true)
             panel.animator().alphaValue = 0.0
         } completionHandler: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, self.presentationGeneration == generation else { return }
-                self.isProgrammaticMove = false
-                self.isAnimatingPresentation = false
                 self.panel.orderOut(nil)
+                self.containerView?.resetHoverTrackingState()
                 completion?()
             }
         }
@@ -1199,71 +1469,28 @@ final class DropZonePanelController {
     private func repositionAnimated(for position: DropZoneDockPosition, on screen: NSScreen? = nil) {
         let target: NSRect?
         if podState.displayState == .peeking {
-            target = peekingTargetFrame(on: screen)
+            target = peekingCanvasFrame(on: screen)
         } else {
-            target = expandedTargetFrame(size: NSSize(width: panelWidth, height: max(minimumHeight, lastTargetPanelHeight)), on: screen)
+            target = expandedCanvasFrame(on: screen)
         }
         guard let target else { return }
-        isProgrammaticMove = true
         if reduceMotion {
-            panel.setFrame(target, display: true)
-            isProgrammaticMove = false
+            setCanvasFrameSilently(target)
             return
         }
+        containerView?.isSwappingCanvasFrame = true
+        programmaticMoveDepth += 1
         NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.26
+            context.duration = 0.24
             context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
             panel.animator().setFrame(target, display: true)
         } completionHandler: { [weak self] in
             Task { @MainActor [weak self] in
-                self?.isProgrammaticMove = false
-            }
-        }
-    }
-
-    private func updatePanelHeight(_ preferredHeight: CGFloat) {
-        guard podState.displayState == .expanded else { return }
-        let targetHeight = min(maximumHeight, max(minimumHeight, ceil(preferredHeight)))
-        let current = panel.frame
-        let isActiveDrag = isDragSessionInsideWindow || dragInProgress || podState.isDropTargeted || podState.isExternalFileDragActive
-        if isActiveDrag {
-            guard targetHeight > current.height + 1.0 else { return }
-        } else {
-            guard abs(targetHeight - lastTargetPanelHeight) > 1.0 else { return }
-        }
-        lastTargetPanelHeight = targetHeight
-        guard abs(targetHeight - current.height) > 1.0 else { return }
-
-        var nextFrame = current
-        let delta = targetHeight - current.height
-        nextFrame.size = NSSize(width: panelWidth, height: targetHeight)
-
-        switch model.settings.dropZoneDockPosition {
-        case .topNotch, .floating:
-            nextFrame.origin.y = current.maxY - targetHeight
-        case .leftEdge, .rightEdge:
-            nextFrame.origin.y = current.origin.y - delta / 2
-            if let screen = panel.screen ?? NSScreen.main ?? NSScreen.screens.first {
-                let visible = screen.visibleFrame
-                nextFrame.origin.y = min(visible.maxY - targetHeight - 10, max(visible.minY + 10, nextFrame.origin.y))
-            }
-        }
-
-        if !panel.isVisible || isAnimatingPresentation || isActiveDrag || reduceMotion {
-            isProgrammaticMove = true
-            panel.setFrame(nextFrame, display: panel.isVisible)
-            isProgrammaticMove = false
-            return
-        }
-
-        isProgrammaticMove = true
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.22
-            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
-            panel.animator().setFrame(nextFrame, display: true)
-        } completionHandler: { [weak self] in
-            Task { @MainActor [weak self] in
-                self?.isProgrammaticMove = false
+                guard let self else { return }
+                self.programmaticMoveDepth = max(0, self.programmaticMoveDepth - 1)
+                if self.programmaticMoveDepth == 0 {
+                    self.containerView?.isSwappingCanvasFrame = false
+                }
             }
         }
     }
@@ -1311,7 +1538,8 @@ final class DropZonePanelController {
     }
 
     private func persistFloatingOrigin() {
-        let topLeft = NSPoint(x: panel.frame.minX, y: panel.frame.maxY)
+        let pad = Self.canvasShadowPadding
+        let topLeft = NSPoint(x: panel.frame.minX + pad, y: panel.frame.maxY - pad)
         UserDefaults.standard.set(NSStringFromPoint(topLeft), forKey: floatingTopLeftDefaultsKey)
     }
 
@@ -1323,14 +1551,12 @@ final class DropZonePanelController {
     private func positionPanel(for state: DropZoneDisplayState, on requestedScreen: NSScreen? = nil) {
         let target: NSRect?
         if state == .peeking {
-            target = peekingTargetFrame(on: requestedScreen)
+            target = peekingCanvasFrame(on: requestedScreen)
         } else {
-            target = expandedTargetFrame(size: panel.frame.size, on: requestedScreen)
+            target = expandedCanvasFrame(on: requestedScreen)
         }
         guard let target else { return }
-        isProgrammaticMove = true
-        panel.setFrame(target, display: false)
-        isProgrammaticMove = false
+        setCanvasFrameSilently(target)
     }
 }
 
@@ -1345,7 +1571,9 @@ struct DropZoneView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var modeNamespace
 
-    let onPreferredHeightChanged: ((CGFloat) -> Void)?
+    let usesFloatingCanvasPadding: Bool
+    let onContentFrameChanged: ((CGRect) -> Void)?
+    let onDragOutBegan: (() -> Void)?
     let onDragOutCompleted: ((NSDragOperation) -> Void)?
     let onPeekExpandRequested: (() -> Void)?
     let onClose: () -> Void
@@ -1357,7 +1585,9 @@ struct DropZoneView: View {
     init(
         model: AppModel,
         podState: DropPodControllerState? = nil,
-        onPreferredHeightChanged: ((CGFloat) -> Void)? = nil,
+        usesFloatingCanvasPadding: Bool = false,
+        onContentFrameChanged: ((CGRect) -> Void)? = nil,
+        onDragOutBegan: (() -> Void)? = nil,
         onDragOutCompleted: ((NSDragOperation) -> Void)? = nil,
         onPeekExpandRequested: (() -> Void)? = nil,
         onClose: @escaping () -> Void
@@ -1366,7 +1596,9 @@ struct DropZoneView: View {
         self._settings = ObservedObject(wrappedValue: model.settings)
         self._purchaseManager = ObservedObject(wrappedValue: model.purchaseManager)
         self._podState = ObservedObject(wrappedValue: podState ?? DropPodControllerState())
-        self.onPreferredHeightChanged = onPreferredHeightChanged
+        self.usesFloatingCanvasPadding = usesFloatingCanvasPadding
+        self.onContentFrameChanged = onContentFrameChanged
+        self.onDragOutBegan = onDragOutBegan
         self.onDragOutCompleted = onDragOutCompleted
         self.onPeekExpandRequested = onPeekExpandRequested
         self.onClose = onClose
@@ -1410,83 +1642,136 @@ struct DropZoneView: View {
         return .accentColor
     }
 
+    private var dockAlignment: Alignment {
+        switch settings.dropZoneDockPosition {
+        case .leftEdge: return .leading
+        case .rightEdge: return .trailing
+        case .topNotch, .floating: return .top
+        }
+    }
+
     var body: some View {
-        Group {
+        ZStack(alignment: dockAlignment) {
             if podState.displayState == .peeking {
                 edgePeekPillView
-                    .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                    .reportDropPodContentFrame(isActive: podState.displayState == .peeking, onChange: onContentFrameChanged)
+                    .transition(
+                        reduceMotion
+                            ? .opacity
+                            : .opacity.combined(with: .scale(scale: 0.90, anchor: dockAlignment == .leading ? .leading : (dockAlignment == .trailing ? .trailing : .top)))
+                    )
             } else {
                 expandedPodBody
-                    .scaleEffect(podState.isContentVisible || reduceMotion ? 1.0 : 0.94)
+                    .scaleEffect(
+                        podState.isContentVisible || reduceMotion ? 1.0 : 0.95,
+                        anchor: dockAlignment == .leading ? .leading : (dockAlignment == .trailing ? .trailing : .top)
+                    )
                     .opacity(podState.isContentVisible || reduceMotion ? 1.0 : 0.0)
-                    .animation(reduceMotion ? nil : DesignTokens.bouncySpring, value: podState.isContentVisible)
+                    .transition(
+                        reduceMotion
+                            ? .opacity
+                            : .asymmetric(
+                                insertion: .opacity.combined(with: .scale(scale: 0.94, anchor: dockAlignment == .leading ? .leading : (dockAlignment == .trailing ? .trailing : .top))),
+                                removal: .opacity.combined(with: .scale(scale: 0.96, anchor: dockAlignment == .leading ? .leading : (dockAlignment == .trailing ? .trailing : .top)))
+                            )
+                    )
             }
         }
+        .padding(usesFloatingCanvasPadding ? DropZonePanelController.canvasShadowPadding : 0)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: dockAlignment)
+        .coordinateSpace(name: "dropPodCanvas")
+        .observeLegacyDropPodContentFrame(onContentFrameChanged)
+        .animation(reduceMotion ? nil : DesignTokens.smoothSpring, value: podState.displayState)
+        .animation(reduceMotion ? nil : DesignTokens.smoothSpring, value: podState.isContentVisible)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(L10n.tr("DropSqueeze 文件压缩区，拖入图片、GIF、PDF、MOV、MP4 或 M4V"))
     }
 
-    // MARK: - Peeking Pill
+    // MARK: - Peeking Handle (Subtle & High-Contrast)
 
     @ViewBuilder
     private var edgePeekPillView: some View {
         let hasResults = !model.dropShelfItems.isEmpty
         let totalSavedPercent = model.dropShelfSavingPercent
         let dock = settings.dropZoneDockPosition
+        let isHovered = podState.isPeekHovered
 
         Group {
             if dock == .leftEdge || dock == .rightEdge {
-                HStack(spacing: 0) {
-                    if dock == .rightEdge { Spacer(minLength: 0) }
-                    VStack(spacing: 5) {
-                        if hasResults {
-                            Circle()
-                                .fill(DesignTokens.emerald)
-                                .frame(width: 5, height: 5)
-                        }
-                        Capsule()
-                            .fill(Color.primary.opacity(0.42))
-                            .frame(width: 3, height: hasResults ? 28 : 34)
+                VStack(spacing: 4) {
+                    if hasResults {
+                        Circle()
+                            .fill(DesignTokens.emerald)
+                            .frame(width: 4.5, height: 4.5)
+                            .shadow(color: DesignTokens.emerald.opacity(0.65), radius: 2)
                     }
-                    .frame(width: 11, height: 64)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(DesignTokens.panelTopBorder.opacity(0.8), lineWidth: 0.75)
-                    )
-                    .shadow(color: Color.black.opacity(0.24), radius: 5, y: 2)
-                    if dock == .leftEdge { Spacer(minLength: 0) }
+                    Capsule()
+                        .fill(Color.white.opacity(isHovered ? 0.88 : 0.68))
+                        .frame(width: 2, height: hasResults ? 24 : 30)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .contentShape(Rectangle())
-            } else {
-                HStack(spacing: 6) {
-                    Image(systemName: "arrow.down.right.and.arrow.up.left")
-                        .font(.system(size: 9.5, weight: .bold))
-                        .foregroundStyle(hasResults ? DesignTokens.emerald : .secondary)
-                    if hasResults && totalSavedPercent > 0 {
-                        Text("−\(totalSavedPercent)%")
-                            .font(.system(size: 10, weight: .bold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(DesignTokens.emerald)
-                    } else {
-                        Text(L10n.tr("压缩舱"))
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .padding(.horizontal, 12)
-                .frame(height: 22)
-                .background(.ultraThinMaterial, in: Capsule())
+                .frame(width: isHovered ? 8 : 6, height: isHovered ? 50 : 44)
+                .background(
+                    isHovered ? DesignTokens.peekHandleHoverFill : DesignTokens.peekHandleIdleFill,
+                    in: Capsule()
+                )
                 .overlay(
                     Capsule()
-                        .strokeBorder(DesignTokens.panelTopBorder.opacity(0.78), lineWidth: 0.75)
+                        .strokeBorder(Color.white.opacity(isHovered ? 0.36 : 0.20), lineWidth: 0.75)
                 )
-                .shadow(color: Color.black.opacity(0.22), radius: 5, y: 2)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .contentShape(Rectangle())
+                .shadow(color: Color.black.opacity(isHovered ? 0.32 : 0.16), radius: isHovered ? 6 : 3, y: 1)
+                .opacity(hasResults ? (isHovered ? 1.0 : 0.86) : (isHovered ? 1.0 : 0.56))
+                .padding(.horizontal, 3)
+            } else if hasResults {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(DesignTokens.emerald)
+                        .frame(width: 6, height: 6)
+                        .shadow(color: DesignTokens.emerald.opacity(0.65), radius: 2)
+                    if totalSavedPercent > 0 {
+                        Text("−\(totalSavedPercent)%")
+                            .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.white)
+                    } else {
+                        Text("\(model.dropShelfItems.count)")
+                            .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.white)
+                    }
+                }
+                .padding(.horizontal, 9)
+                .frame(height: 20)
+                .background(
+                    isHovered ? DesignTokens.peekHandleHoverFill : DesignTokens.peekHandleIdleFill,
+                    in: Capsule()
+                )
+                .overlay(
+                    Capsule()
+                        .strokeBorder(Color.white.opacity(isHovered ? 0.36 : 0.22), lineWidth: 0.75)
+                )
+                .shadow(color: Color.black.opacity(isHovered ? 0.32 : 0.18), radius: isHovered ? 6 : 3, y: 1)
+                .opacity(isHovered ? 1.0 : 0.80)
+                .padding(.top, 1)
+            } else {
+                ZStack {
+                    Capsule()
+                        .fill(isHovered ? DesignTokens.peekHandleHoverFill : DesignTokens.peekHandleIdleFill)
+                        .frame(width: isHovered ? 66 : 56, height: isHovered ? 8 : 6)
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(Color.white.opacity(isHovered ? 0.36 : 0.20), lineWidth: 0.5)
+                        )
+                    Capsule()
+                        .fill(Color.white.opacity(isHovered ? 0.92 : 0.72))
+                        .frame(width: isHovered ? 26 : 22, height: 2)
+                }
+                .shadow(color: Color.black.opacity(isHovered ? 0.28 : 0.14), radius: isHovered ? 5 : 2, y: 1)
+                .opacity(isHovered ? 1.0 : 0.58)
+                .padding(.top, 2)
             }
         }
+        .contentShape(Rectangle().inset(by: -6))
+        .animation(reduceMotion ? nil : DesignTokens.quickSpring, value: isHovered)
         .onTapGesture {
             onPeekExpandRequested?()
         }
@@ -1496,16 +1781,16 @@ struct DropZoneView: View {
     // MARK: - Expanded Pod Body
 
     private var expandedPodBody: some View {
-        VStack(spacing: 8) {
+        let isHighlighted = activeMode == .dragActive || podState.snappingPreviewEdge != nil
+        return VStack(spacing: 8) {
             Capsule()
                 .fill(
                     podState.snappingPreviewEdge != nil
                         ? Color.accentColor
-                        : Color.primary.opacity(0.18)
+                        : Color.primary.opacity(0.22)
                 )
-                .frame(width: podState.snappingPreviewEdge != nil ? 38 : 28, height: 3)
+                .frame(width: podState.snappingPreviewEdge != nil ? 40 : 30, height: 3)
                 .padding(.top, 2)
-                .animation(reduceMotion ? nil : DesignTokens.quickSpring, value: podState.snappingPreviewEdge)
 
             headerBar
 
@@ -1539,45 +1824,26 @@ struct DropZoneView: View {
             )
         }
         .padding(.horizontal, 13)
-        .padding(.top, 5)
-        .padding(.bottom, 11)
-        .fixedSize(horizontal: false, vertical: true)
+        .padding(.top, 6)
+        .padding(.bottom, 12)
         .frame(maxWidth: .infinity)
-        .background {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(.ultraThinMaterial)
-                .overlay {
-                    if activeMode == .dragActive {
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(
-                                RadialGradient(
-                                    colors: [activeAccentColor.opacity(0.22), activeAccentColor.opacity(0.05)],
-                                    center: .center,
-                                    startRadius: 12,
-                                    endRadius: 210
-                                )
-                            )
-                    }
-                }
-        }
+        .fixedSize(horizontal: false, vertical: true)
+        .floatingSurface(
+            cornerRadius: 18,
+            accentColor: activeAccentColor,
+            isHighlighted: isHighlighted
+        )
         .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [
-                            (activeMode == .dragActive || podState.snappingPreviewEdge != nil)
-                                ? activeAccentColor
-                                : DesignTokens.panelTopBorder,
-                            (activeMode == .dragActive || podState.snappingPreviewEdge != nil)
-                                ? activeAccentColor.opacity(0.55)
-                                : DesignTokens.panelBottomBorder
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: (activeMode == .dragActive || podState.snappingPreviewEdge != nil) ? 1.75 : 1
-                )
+            if let pending = podState.pendingModeSwitch {
+                modeSwitchConfirmationOverlay(pending)
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
+            }
         }
+        .reportDropPodContentFrame(isActive: podState.displayState != .peeking, onChange: onContentFrameChanged)
+        .padding(.top, usesFloatingCanvasPadding && settings.dropZoneDockPosition == .topNotch ? (podState.isNotchAttached ? 2 : 6) : 0)
+        .padding(.leading, usesFloatingCanvasPadding && settings.dropZoneDockPosition == .leftEdge ? 10 : 0)
+        .padding(.trailing, usesFloatingCanvasPadding && settings.dropZoneDockPosition == .rightEdge ? 10 : 0)
         .contextMenu {
             ForEach(DropZoneDockPosition.allCases) { position in
                 Button {
@@ -1600,21 +1866,61 @@ struct DropZoneView: View {
                 Text(L10n.tr("压缩后直接替换原文件"))
             }
         }
-        .background {
-            GeometryReader { proxy in
-                Color.clear
-                    .preference(key: DropPodHeightPreferenceKey.self, value: proxy.size.height)
-            }
-        }
-        .onPreferenceChange(DropPodHeightPreferenceKey.self) { height in
-            if podState.displayState == .expanded {
-                onPreferredHeightChanged?(height)
-            }
-        }
-        .animation(reduceMotion ? nil : DesignTokens.quickSpring, value: podState.isDropTargeted)
-        .animation(reduceMotion ? nil : DesignTokens.quickSpring, value: podState.activeModifierMode)
         .animation(reduceMotion ? nil : DesignTokens.smoothSpring, value: activeModeTitleKey)
-        .animation(reduceMotion ? nil : DesignTokens.smoothSpring, value: podState.isBatchExpanded)
+        .animation(reduceMotion ? nil : DesignTokens.quickSpring, value: podState.pendingModeSwitch)
+    }
+
+    @ViewBuilder
+    private func modeSwitchConfirmationOverlay(_ pending: PendingDropZoneModeSwitch) -> some View {
+        ZStack {
+            Color.black.opacity(0.28)
+                .background(.ultraThinMaterial.opacity(0.65))
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    podState.cancelModeSwitch()
+                }
+
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 7) {
+                    Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                    Text(L10n.tr("切换为「%@」？", pending.displayTitle))
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+
+                Text(L10n.tr("当前已有 %d 个压缩结果，将基于原素材重新压缩。", model.dropShelfItems.count))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(DesignTokens.floatingSecondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                HStack(spacing: 6) {
+                    Button(L10n.tr("取消")) {
+                        podState.cancelModeSwitch()
+                    }
+                    .buttonStyle(.softSurface(size: .mini))
+
+                    Spacer(minLength: 4)
+
+                    Button(L10n.tr("仅切换")) {
+                        podState.confirmModeSwitch(recompress: false, model: model)
+                    }
+                    .buttonStyle(.softSurface(size: .mini))
+
+                    Button(L10n.tr("重新压缩")) {
+                        podState.confirmModeSwitch(recompress: true, model: model)
+                    }
+                    .buttonStyle(.softSurface(prominent: true, size: .mini))
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: 276)
+            .floatingSurface(cornerRadius: 14)
+            .padding(.horizontal, 14)
+        }
     }
 
     private var activeModeTitleKey: String {
@@ -1797,7 +2103,7 @@ struct DropZoneView: View {
                 let isSelected = settings.activeScenario == scenario
                 Button {
                     withAnimation(reduceMotion ? nil : DesignTokens.quickSpring) {
-                        model.applyScenarioAndRecompressIfNeeded(scenario)
+                        podState.requestModeSwitch(.scenario(scenario), model: model)
                     }
                 } label: {
                     Text(label)
@@ -1828,7 +2134,7 @@ struct DropZoneView: View {
                     $0 != .balanced && $0 != .messaging && $0 != .highQuality
                 }) { scenario in
                     Button {
-                        model.applyScenarioAndRecompressIfNeeded(scenario)
+                        podState.requestModeSwitch(.scenario(scenario), model: model)
                     } label: {
                         HStack {
                             Text(scenario.requiredProFeature == nil
@@ -1846,7 +2152,7 @@ struct DropZoneView: View {
                     Divider()
                     ForEach(settings.savedProfiles) { profile in
                         Button {
-                            model.applySavedProfileAndRecompressIfNeeded(profile)
+                            podState.requestModeSwitch(.savedProfile(profile), model: model)
                         } label: {
                             HStack {
                                 Text(profile.name)
@@ -1862,7 +2168,7 @@ struct DropZoneView: View {
                 Divider()
 
                 Button {
-                    model.toggleVideoAudioAndRecompressIfNeeded()
+                    podState.requestModeSwitch(.toggleVideoAudio, model: model)
                 } label: {
                     HStack {
                         Text(L10n.tr("视频移除音轨（静音）"))
@@ -1874,7 +2180,7 @@ struct DropZoneView: View {
                 }
 
                 Button {
-                    model.toggleStripMetadataAndRecompressIfNeeded()
+                    podState.requestModeSwitch(.toggleStripMetadata, model: model)
                 } label: {
                     HStack {
                         Text(L10n.tr("移除隐私元数据 (EXIF/GPS)"))
@@ -1893,7 +2199,7 @@ struct DropZoneView: View {
                         .truncationMode(.tail)
                     Image(systemName: "chevron.down")
                         .font(.system(size: 7.5, weight: .bold))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(DesignTokens.floatingMutedText)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 5)
@@ -1933,34 +2239,34 @@ struct DropZoneView: View {
             VStack(spacing: 5) {
                 ZStack {
                     Circle()
-                        .fill(Color.accentColor.opacity(isDropWellHovered ? 0.18 : 0.11))
-                        .frame(width: 28, height: 28)
+                        .fill(Color.accentColor.opacity(isDropWellHovered ? 0.22 : 0.14))
+                        .frame(width: 30, height: 30)
                     Image(systemName: "arrow.down.doc.fill")
-                        .font(.system(size: 12.5, weight: .semibold))
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Color.accentColor)
                 }
 
                 Text(L10n.tr("拖入文件、点击选择或 ⌘V"))
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
 
                 Text(L10n.tr("图片 · 视频 · GIF · PDF · SVG"))
-                    .font(.system(size: 9.5))
-                    .foregroundStyle(.tertiary)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(DesignTokens.floatingSecondaryText)
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 13)
             .padding(.horizontal, 12)
             .background(
-                isDropWellHovered ? DesignTokens.cardHoverFill : DesignTokens.cardFill,
+                isDropWellHovered ? DesignTokens.cardHoverFill : DesignTokens.cardElevatedFill,
                 in: RoundedRectangle(cornerRadius: 12, style: .continuous)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .strokeBorder(
-                        isDropWellHovered ? Color.accentColor.opacity(0.45) : DesignTokens.cardBorder,
+                        isDropWellHovered ? Color.accentColor.opacity(0.65) : DesignTokens.cardBorder,
                         style: StrokeStyle(lineWidth: 1, dash: [5, 3])
                     )
             )
@@ -2008,25 +2314,26 @@ struct DropZoneView: View {
                 .lineLimit(1)
 
             Text(L10n.tr("按住 ⌥ 极限压缩 · ⇧ 高保真"))
-                .font(.system(size: 9.5))
-                .foregroundStyle(.secondary)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(DesignTokens.floatingSecondaryText)
                 .lineLimit(1)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 22)
         .padding(.horizontal, 12)
         .background(
-            activeAccentColor.opacity(0.12),
+            activeAccentColor.opacity(0.16),
             in: RoundedRectangle(cornerRadius: 12, style: .continuous)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(
-                    activeAccentColor.opacity(0.85),
+                    activeAccentColor.opacity(0.90),
                     style: StrokeStyle(lineWidth: 1.5, dash: [6, 4])
                 )
         )
         .scaleEffect(podState.isDropTargeted ? 1.015 : 1.0)
+        .animation(reduceMotion ? nil : DesignTokens.quickSpring, value: podState.isDropTargeted)
     }
 
     private var dragWellPrimaryPrompt: String {
@@ -2059,8 +2366,8 @@ struct DropZoneView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Text(model.statusMessage)
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(DesignTokens.floatingSecondaryText)
                         .lineLimit(1)
                 }
 
@@ -2117,47 +2424,70 @@ struct DropZoneView: View {
         let canUndo = model.canUndoReplace(item)
 
         VStack(spacing: 8) {
-            HStack(spacing: 10) {
-                ShelfThumbnailView(
-                    url: outputURL,
-                    kind: item.kind,
-                    size: 42,
-                    cornerRadius: 9,
-                    refreshToken: item.resultBytes
-                )
+            HStack(spacing: 8) {
+                HStack(spacing: 10) {
+                    ShelfThumbnailView(
+                        url: outputURL,
+                        kind: item.kind,
+                        size: 42,
+                        cornerRadius: 9,
+                        refreshToken: item.resultBytes
+                    )
 
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(outputURL?.lastPathComponent ?? item.name)
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-
-                    HStack(spacing: 5) {
-                        Text("\(model.formattedSize(item.originalBytes)) → \(model.formattedSize(item.resultBytes))")
-                            .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                            .monospacedDigit()
-                            .contentTransition(.numericText())
-                            .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(outputURL?.lastPathComponent ?? item.name)
+                            .font(.system(size: 11.5, weight: .semibold))
                             .lineLimit(1)
+                            .truncationMode(.middle)
 
-                        if percent > 0 {
-                            Text("-\(percent)%")
-                                .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                        HStack(spacing: 5) {
+                            Text("\(model.formattedSize(item.originalBytes)) → \(model.formattedSize(item.resultBytes))")
+                                .font(.system(size: 10.5, weight: .medium, design: .rounded))
                                 .monospacedDigit()
                                 .contentTransition(.numericText())
-                                .foregroundStyle(DesignTokens.emerald)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(DesignTokens.emerald.opacity(0.14), in: Capsule())
+                                .foregroundStyle(DesignTokens.floatingSecondaryText)
+                                .lineLimit(1)
+
+                            if percent > 0 {
+                                Text("-\(percent)%")
+                                    .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                                    .monospacedDigit()
+                                    .contentTransition(.numericText())
+                                    .foregroundStyle(DesignTokens.emerald)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(DesignTokens.emerald.opacity(0.14), in: Capsule())
+                            }
                         }
                     }
+
+                    Spacer(minLength: 4)
                 }
+                .contentShape(Rectangle())
+                .overlay {
+                    NativeFileDragOverlay(
+                        urls: dragURLs,
+                        onDragBegan: {
+                            onDragOutBegan?()
+                        },
+                        onDragEnded: { operation in
+                            onDragOutCompleted?(operation)
+                        }
+                    )
+                }
+                .help(L10n.tr("按住直接拖放"))
 
-                Spacer(minLength: 4)
-
-                Image(systemName: "arrow.up.right.square")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(isCardHovered ? Color.accentColor : Color.secondary.opacity(0.55))
+                Button {
+                    withAnimation(reduceMotion ? nil : DesignTokens.quickSpring) {
+                        model.removeDropShelfItem(item)
+                    }
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 9.5, weight: .semibold))
+                }
+                .buttonStyle(.iconCircle(size: 22, destructive: true))
+                .help(L10n.tr("移除此项"))
+                .accessibilityLabel(L10n.tr("移除此项"))
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
@@ -2179,19 +2509,9 @@ struct DropZoneView: View {
                         .overlay(ProgressView().controlSize(.small))
                 }
             }
-            .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-            .overlay {
-                NativeFileDragOverlay(
-                    urls: dragURLs,
-                    onDragEnded: { operation in
-                        onDragOutCompleted?(operation)
-                    }
-                )
-            }
             .onHover { hovering in
                 isCardHovered = hovering
             }
-            .help(L10n.tr("按住直接拖放"))
 
             inlineModeStrip
 
@@ -2248,17 +2568,6 @@ struct DropZoneView: View {
                 .help(L10n.tr("在 Finder 中显示"))
 
                 singleResultMoreMenu(item)
-
-                Button {
-                    withAnimation(reduceMotion ? nil : DesignTokens.quickSpring) {
-                        model.clearDropShelf()
-                    }
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .semibold))
-                }
-                .buttonStyle(.iconCircle(size: 21))
-                .help(L10n.tr("清除结果"))
             }
         }
     }
@@ -2325,7 +2634,7 @@ struct DropZoneView: View {
                                 .font(.system(size: 10, weight: .medium, design: .rounded))
                                 .monospacedDigit()
                                 .contentTransition(.numericText())
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(DesignTokens.floatingSecondaryText)
                                 .lineLimit(1)
 
                             if percent > 0 {
@@ -2346,22 +2655,44 @@ struct DropZoneView: View {
                 .overlay {
                     NativeFileDragOverlay(
                         urls: validURLs,
+                        onDragBegan: {
+                            onDragOutBegan?()
+                        },
                         onDragEnded: { operation in
                             onDragOutCompleted?(operation)
                         }
                     )
                 }
 
-                Button {
-                    withAnimation(reduceMotion ? nil : DesignTokens.quickSpring) {
-                        podState.isBatchExpanded.toggle()
+                HStack(spacing: 5) {
+                    Button {
+                        withAnimation(reduceMotion ? nil : DesignTokens.quickSpring) {
+                            podState.isBatchExpanded = false
+                            model.clearDropShelf()
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "trash")
+                                .font(.system(size: 9, weight: .semibold))
+                            Text(L10n.tr("清除全部"))
+                                .lineLimit(1)
+                        }
                     }
-                } label: {
-                    Image(systemName: podState.isBatchExpanded ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 9.5, weight: .bold))
+                    .buttonStyle(.softSurface(size: .mini, destructive: true))
+                    .fixedSize(horizontal: true, vertical: false)
+                    .help(L10n.tr("清除全部结果"))
+
+                    Button {
+                        withAnimation(reduceMotion ? nil : DesignTokens.quickSpring) {
+                            podState.isBatchExpanded.toggle()
+                        }
+                    } label: {
+                        Image(systemName: podState.isBatchExpanded ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 9.5, weight: .bold))
+                    }
+                    .buttonStyle(.iconCircle(size: 22))
+                    .help(podState.isBatchExpanded ? L10n.tr("收起列表") : L10n.tr("展开列表"))
                 }
-                .buttonStyle(.iconCircle(size: 22))
-                .help(podState.isBatchExpanded ? L10n.tr("收起列表") : L10n.tr("展开列表"))
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
@@ -2429,18 +2760,6 @@ struct DropZoneView: View {
                 }
                 .buttonStyle(.iconCircle(size: 21))
                 .help(L10n.tr("在 Finder 中显示"))
-
-                Button {
-                    withAnimation(reduceMotion ? nil : DesignTokens.quickSpring) {
-                        podState.isBatchExpanded = false
-                        model.clearDropShelf()
-                    }
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .semibold))
-                }
-                .buttonStyle(.iconCircle(size: 21))
-                .help(L10n.tr("清除结果"))
             }
         }
     }
@@ -2480,6 +2799,9 @@ struct DropZoneView: View {
             .overlay {
                 NativeFileDragOverlay(
                     urls: dragURLs,
+                    onDragBegan: {
+                        onDragOutBegan?()
+                    },
                     onDragEnded: { operation in
                         onDragOutCompleted?(operation)
                     }
@@ -2491,10 +2813,12 @@ struct DropZoneView: View {
                     model.removeDropShelfItem(item)
                 }
             } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 8, weight: .bold))
+                Image(systemName: "trash")
+                    .font(.system(size: 8.5, weight: .semibold))
             }
-            .buttonStyle(.iconCircle(size: 18))
+            .buttonStyle(.iconCircle(size: 20, destructive: true))
+            .help(L10n.tr("移除此项"))
+            .accessibilityLabel(L10n.tr("移除此项"))
         }
         .padding(.horizontal, 7)
         .padding(.vertical, 4)

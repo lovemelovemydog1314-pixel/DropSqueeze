@@ -286,7 +286,8 @@ enum VideoTranscoder {
         let outputTag = trimRange == nil ? "-compressed" : "-edited"
         let strictFileLengthLimit: Int64? = targetSizeMB.map { Int64($0) * 1_000_000 } ?? preset.fileLengthLimit
 
-        let sourceSize = try fileManager.attributesOfItem(atPath: inputURL.path)[.size] as? NSNumber
+        let resolvedInputURL = inputURL.resolvingSymlinksInPath()
+        let sourceSize = try fileManager.attributesOfItem(atPath: resolvedInputURL.path)[.size] as? NSNumber
         guard let sourceSize else { throw VideoTranscodingError.cannotCreateExport }
 
         let sourceProfile = try await VideoInspector.inspect(
@@ -602,7 +603,7 @@ enum VideoTranscoder {
             }
             defer { cancellation?.detach(sessionBox) }
             do {
-                try await export(sessionBox, attemptIndex: attemptIndex, attemptCount: attemptNames.count, onProgress: onProgress)
+                try await export(sessionBox, attemptIndex: attemptIndex, attemptCount: attemptNames.count, cancellation: cancellation, onProgress: onProgress)
             } catch {
                 if case VideoTranscodingError.cancelled = error { throw error }
                 lastExportError = error
@@ -639,6 +640,7 @@ enum VideoTranscoder {
         _ sessionBox: ExportSessionBox,
         attemptIndex: Int,
         attemptCount: Int,
+        cancellation: VideoTranscoderCancellation?,
         onProgress: (@Sendable (Double) -> Void)?
     ) async throws {
         let session = sessionBox.value
@@ -654,19 +656,26 @@ enum VideoTranscoder {
             }
         }
         do {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                session.exportAsynchronously {
-                    switch sessionBox.value.status {
-                    case .completed:
-                        continuation.resume()
-                    case .cancelled:
-                        continuation.resume(throwing: VideoTranscodingError.cancelled)
-                    case .failed:
-                        continuation.resume(throwing: VideoTranscodingError.exportFailed(sessionBox.value.error?.localizedDescription ?? "视频转码失败"))
-                    default:
-                        continuation.resume(throwing: VideoTranscodingError.exportFailed("视频转码未能完成"))
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                    session.exportAsynchronously {
+                        switch sessionBox.value.status {
+                        case .completed:
+                            continuation.resume()
+                        case .cancelled:
+                            continuation.resume(throwing: VideoTranscodingError.cancelled)
+                        case .failed:
+                            continuation.resume(throwing: VideoTranscodingError.exportFailed(sessionBox.value.error?.localizedDescription ?? "视频转码失败"))
+                        default:
+                            continuation.resume(throwing: VideoTranscodingError.exportFailed("视频转码未能完成"))
+                        }
+                    }
+                    if cancellation?.isCancelled == true || Task.isCancelled {
+                        session.cancelExport()
                     }
                 }
+            } onCancel: {
+                sessionBox.value.cancelExport()
             }
             progressTask.cancel()
             await progressTask.value
@@ -770,19 +779,26 @@ enum AudioExtractor {
             throw AudioExtractionError.cancelled
         }
         defer { cancellation?.detach(sessionBox) }
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            sessionBox.value.exportAsynchronously {
-                switch sessionBox.value.status {
-                case .completed:
-                    continuation.resume()
-                case .failed:
-                    continuation.resume(throwing: AudioExtractionError.exportFailed(sessionBox.value.error?.localizedDescription ?? "音频导出失败"))
-                case .cancelled:
-                    continuation.resume(throwing: AudioExtractionError.cancelled)
-                default:
-                    continuation.resume(throwing: AudioExtractionError.exportFailed("音频导出未能完成"))
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                sessionBox.value.exportAsynchronously {
+                    switch sessionBox.value.status {
+                    case .completed:
+                        continuation.resume()
+                    case .failed:
+                        continuation.resume(throwing: AudioExtractionError.exportFailed(sessionBox.value.error?.localizedDescription ?? "音频导出失败"))
+                    case .cancelled:
+                        continuation.resume(throwing: AudioExtractionError.cancelled)
+                    default:
+                        continuation.resume(throwing: AudioExtractionError.exportFailed("音频导出未能完成"))
+                    }
+                }
+                if cancellation?.isCancelled == true || Task.isCancelled {
+                    sessionBox.value.cancelExport()
                 }
             }
+        } onCancel: {
+            sessionBox.value.cancelExport()
         }
         guard let outputSize = try fileManager.attributesOfItem(atPath: temporaryURL.path)[.size] as? NSNumber,
               outputSize.int64Value > 0 else {
