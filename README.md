@@ -27,8 +27,8 @@ DropSqueeze is a menu bar utility that compresses screenshots and recordings loc
 - Free: up to 15 successful automatic image compressions and 3 successful automatic video compressions per day, plus manual one-file drops.
 - Pro: no automatic daily quotas, batch drops, multiple monitored folders, Retina 2× downscaling, separate clipboard and file WebP output rules, MOV-to-GIF conversion, and PDF compression.
 - StoreKit 2 supplies product availability, prices, and billing periods. The paywall displays localized names and descriptions for the two known products in the selected app language. The app uses these product identifiers:
-  - `com.dropsqueeze.pro.annual` — auto-renewable annual subscription.
-  - `com.dropsqueeze.pro.lifetime` — non-consumable lifetime purchase.
+  - `com.muzi.dropsqueeze.pro.annual` — auto-renewable annual subscription.
+  - `com.muzi.dropsqueeze.pro.lifetime` — non-consumable lifetime purchase.
 - Purchases are verified using StoreKit transactions. Restore uses `AppStore.sync()` and current entitlements; no payment credentials are handled by the app.
 
 ## Build

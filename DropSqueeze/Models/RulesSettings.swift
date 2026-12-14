@@ -798,6 +798,11 @@ final class RulesSettings: ObservableObject {
     @Published private(set) var dropZoneDockPosition: DropZoneDockPosition
     @Published private(set) var dropZoneShakeToSummonEnabled: Bool
     @Published private(set) var dropZonePinned: Bool
+    @Published private(set) var dropZoneAlwaysOnEdge: Bool
+    @Published private(set) var dropZoneEdgeVerticalRatio: Double
+    @Published private(set) var replaceOriginalByDefault: Bool
+    @Published private(set) var toggleDropZoneShortcut: HotKeyShortcut?
+    @Published private(set) var compressClipboardShortcut: HotKeyShortcut?
     @Published private(set) var activeScenarioIdentifier: String?
     @Published private(set) var savedProfiles: [SavedCompressionProfile]
     @Published private(set) var automationRecipes: [AutomationWorkflowRecipe]
@@ -839,6 +844,22 @@ final class RulesSettings: ObservableObject {
         dropZoneDockPosition = DropZoneDockPosition(rawValue: defaults.string(forKey: "dropZoneDockPosition") ?? "") ?? .topNotch
         dropZoneShakeToSummonEnabled = defaults.object(forKey: "dropZoneShakeToSummonEnabled") as? Bool ?? true
         dropZonePinned = defaults.object(forKey: "dropZonePinned") as? Bool ?? false
+        dropZoneAlwaysOnEdge = defaults.object(forKey: "dropZoneAlwaysOnEdge") as? Bool ?? true
+        let storedRatio = defaults.object(forKey: "dropZoneEdgeVerticalRatio") as? Double ?? 0.55
+        dropZoneEdgeVerticalRatio = min(0.88, max(0.12, storedRatio))
+        replaceOriginalByDefault = defaults.object(forKey: "replaceOriginalByDefault") as? Bool ?? false
+        toggleDropZoneShortcut = Self.loadShortcut(
+            from: defaults,
+            dataKey: "toggleDropZoneShortcut",
+            customizedKey: "hasCustomToggleDropZoneShortcut",
+            defaultValue: .defaultToggleDropZone
+        )
+        compressClipboardShortcut = Self.loadShortcut(
+            from: defaults,
+            dataKey: "compressClipboardShortcut",
+            customizedKey: "hasCustomCompressClipboardShortcut",
+            defaultValue: .defaultCompressClipboard
+        )
         activeScenarioIdentifier = defaults.string(forKey: "activeScenarioIdentifier")
         if let data = defaults.data(forKey: "savedCompressionProfiles"),
            let profiles = try? PropertyListDecoder().decode([SavedCompressionProfile].self, from: data) {
@@ -933,6 +954,69 @@ final class RulesSettings: ObservableObject {
     func setDropZonePinned(_ pinned: Bool) {
         dropZonePinned = pinned
         defaults.set(pinned, forKey: "dropZonePinned")
+    }
+
+    func setDropZoneAlwaysOnEdge(_ enabled: Bool) {
+        dropZoneAlwaysOnEdge = enabled
+        defaults.set(enabled, forKey: "dropZoneAlwaysOnEdge")
+    }
+
+    func setDropZoneEdgeVerticalRatio(_ ratio: Double) {
+        let clamped = min(0.88, max(0.12, ratio))
+        dropZoneEdgeVerticalRatio = clamped
+        defaults.set(clamped, forKey: "dropZoneEdgeVerticalRatio")
+    }
+
+    func setReplaceOriginalByDefault(_ replace: Bool) {
+        replaceOriginalByDefault = replace
+        defaults.set(replace, forKey: "replaceOriginalByDefault")
+    }
+
+    func setToggleDropZoneShortcut(_ shortcut: HotKeyShortcut?) {
+        toggleDropZoneShortcut = shortcut
+        Self.saveShortcut(
+            shortcut,
+            to: defaults,
+            dataKey: "toggleDropZoneShortcut",
+            customizedKey: "hasCustomToggleDropZoneShortcut"
+        )
+    }
+
+    func setCompressClipboardShortcut(_ shortcut: HotKeyShortcut?) {
+        compressClipboardShortcut = shortcut
+        Self.saveShortcut(
+            shortcut,
+            to: defaults,
+            dataKey: "compressClipboardShortcut",
+            customizedKey: "hasCustomCompressClipboardShortcut"
+        )
+    }
+
+    private static func loadShortcut(
+        from defaults: UserDefaults,
+        dataKey: String,
+        customizedKey: String,
+        defaultValue: HotKeyShortcut
+    ) -> HotKeyShortcut? {
+        if defaults.bool(forKey: customizedKey) {
+            guard let data = defaults.data(forKey: dataKey) else { return nil }
+            return try? JSONDecoder().decode(HotKeyShortcut.self, from: data)
+        }
+        return defaultValue
+    }
+
+    private static func saveShortcut(
+        _ shortcut: HotKeyShortcut?,
+        to defaults: UserDefaults,
+        dataKey: String,
+        customizedKey: String
+    ) {
+        defaults.set(true, forKey: customizedKey)
+        if let shortcut, let data = try? JSONEncoder().encode(shortcut) {
+            defaults.set(data, forKey: dataKey)
+        } else {
+            defaults.removeObject(forKey: dataKey)
+        }
     }
 
     func set(_ feature: ProFeature, enabled: Bool) {

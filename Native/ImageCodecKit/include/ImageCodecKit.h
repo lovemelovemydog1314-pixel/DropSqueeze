@@ -63,6 +63,32 @@ int32_t ic_encode_webp(
     ICBuffer *out
 );
 
+typedef struct ICGifEncoder ICGifEncoder;
+
+ICGifEncoder *ic_gif_encoder_new(
+    uint16_t width,
+    uint16_t height,
+    uint16_t max_colors,
+    uint8_t quality,
+    float dithering,
+    uint8_t speed,
+    uint8_t deduplicate_static
+);
+
+int32_t ic_gif_encoder_add_frame(
+    ICGifEncoder *enc,
+    const uint8_t *rgba,
+    size_t rgba_len,
+    uint16_t delay_cs
+);
+
+int32_t ic_gif_encoder_finish(
+    ICGifEncoder *enc,
+    ICBuffer *out
+);
+
+void ic_gif_encoder_free(ICGifEncoder *enc);
+
 #ifdef __cplusplus
 }
 #endif

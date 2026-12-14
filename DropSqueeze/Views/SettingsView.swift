@@ -6,96 +6,596 @@ struct SettingsView: View {
     @ObservedObject private var l10n = LocalizationManager.shared
     @ObservedObject var settings: RulesSettings
     @ObservedObject var purchaseManager: PurchaseManager
-    @State private var selectedSection = 0
+
     @State private var newProfileName = ""
     @State private var videoMaximumSizeText = ""
     @State private var imageMaximumSizeText = ""
-    @State private var recentlyAppliedScenario: CompressionScenario?
+    @State private var showingAdvancedCompression = false
+    @State private var showingAdvancedAutomation = false
     @State private var showingOpenSourceLicenses = false
     @FocusState private var isImageMaxSizeFocused: Bool
-
-    private var sectionItems: [MatchedTabItem] {
-        [
-            MatchedTabItem(tag: 0, title: L10n.tr("常规"), icon: "gearshape"),
-            MatchedTabItem(tag: 1, title: L10n.tr("压缩"), icon: "slider.horizontal.3"),
-            MatchedTabItem(tag: 2, title: L10n.tr("目录"), icon: "folder"),
-            MatchedTabItem(tag: 3, title: L10n.tr("自动化"), icon: "arrow.triangle.2.circlepath")
-        ]
-    }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(spacing: 0) {
-            MatchedTabBar(items: sectionItems, selection: $selectedSection)
-                .padding(.horizontal, 14)
-                .padding(.top, 10)
-                .padding(.bottom, 8)
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    if selectedSection == 0 {
-                        proStatusHeader
-                        languageCard
-                        automaticProcessingCard
-                        dropZoneCard
-                        privacyCard
-                    } else if selectedSection == 1 {
-                        presetsAndProfilesCard
-                        imageAndGifCard
-                        videoTranscodingCard
-                        pdfAndProRulesCard
-                    } else if selectedSection == 2 {
-                        outputDirectoryCard
-                        monitoredFoldersCard
-                    } else {
-                        automationRecipesCard
-                        shortcutsCard
-                    }
-                }
-                .padding(.horizontal, 14)
-                .padding(.top, 4)
-                .padding(.bottom, 12)
-                .animation(DesignTokens.quickSpring, value: selectedSection)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                proStatusHeader
+                compressionAndOutputCard
+                dropZoneAndShortcutsCard
+                automationCard
+                generalAndAboutCard
             }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .animation(reduceMotion ? nil : DesignTokens.smoothSpring, value: showingAdvancedCompression)
+            .animation(reduceMotion ? nil : DesignTokens.smoothSpring, value: showingAdvancedAutomation)
         }
         .sheet(isPresented: $showingOpenSourceLicenses) {
             OpenSourceLicensesView()
         }
     }
 
-    private var languageCard: some View {
-                settingsCard(title: L10n.tr("通用与语言"), icon: "globe") {
-                    HStack {
-                        Text(L10n.tr("界面语言"))
-                            .font(.system(size: 11, weight: .medium))
-                        Spacer()
-                        Picker("", selection: $l10n.currentLanguage) {
-                            ForEach(AppLanguage.allCases) { lang in
-                                Text(lang.displayName).tag(lang)
+    // MARK: - 1. Compression & Output
+
+    private var compressionAndOutputCard: some View {
+        settingsCard(title: L10n.tr("压缩方式"), icon: "slider.horizontal.3") {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 4) {
+                    ForEach([
+                        (CompressionScenario.balanced, L10n.tr("均衡")),
+                        (CompressionScenario.messaging, L10n.tr("更小")),
+                        (CompressionScenario.highQuality, L10n.tr("高画质"))
+                    ], id: \.0) { scenario, title in
+                        let selected = settings.activeScenario == scenario
+                        Button {
+                            withAnimation(reduceMotion ? nil : DesignTokens.quickSpring) {
+                                model.applyCompressionScenario(scenario)
+                            }
+                        } label: {
+                            Text(title)
+                                .font(.system(size: 11, weight: selected ? .semibold : .medium))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 5)
+                                .foregroundStyle(selected ? Color.primary : Color.secondary)
+                                .background(
+                                    selected ? DesignTokens.cardElevatedFill : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .strokeBorder(selected ? DesignTokens.panelTopBorder.opacity(0.6) : Color.clear, lineWidth: 0.75)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(3)
+                .background(DesignTokens.controlFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                HStack(spacing: 8) {
+                    Text(L10n.tr("场景预设"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Menu {
+                        ForEach(CompressionScenario.allCases) { scenario in
+                            Button {
+                                model.applyCompressionScenario(scenario)
+                            } label: {
+                                HStack {
+                                    Text(scenario.requiredProFeature == nil ? L10n.tr(scenario.title) : "\(L10n.tr(scenario.title)) · Pro")
+                                    if settings.activeScenario == scenario {
+                                        Spacer()
+                                        Image(systemName: "checkmark")
+                                    }
+                                }
                             }
                         }
-                        .pickerStyle(.menu)
-                        .frame(width: 205)
+                        if !settings.savedProfiles.isEmpty {
+                            Divider()
+                            ForEach(settings.savedProfiles) { profile in
+                                Button {
+                                    model.applySavedProfile(profile)
+                                } label: {
+                                    HStack {
+                                        Text(profile.name)
+                                        if settings.activeSavedProfile?.id == profile.id {
+                                            Spacer()
+                                            Image(systemName: "checkmark")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(settings.activeScenarioDisplayTitle)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.primary)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8, weight: .bold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(DesignTokens.controlFill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(DesignTokens.cardBorder, lineWidth: 0.75)
+                        )
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                }
+
+                Divider().opacity(0.3)
+
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack {
+                        Text(L10n.tr("默认输出方式"))
+                            .font(.system(size: 11, weight: .medium))
+                        Spacer()
+                        Picker("", selection: Binding(
+                            get: { settings.replaceOriginalByDefault },
+                            set: { settings.setReplaceOriginalByDefault($0) }
+                        )) {
+                            Text(L10n.tr("保留副本")).tag(false)
+                            Text(L10n.tr("替换原文件")).tag(true)
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .frame(width: 176)
+                    }
+
+                    Text(
+                        settings.replaceOriginalByDefault
+                            ? L10n.tr("压缩后直接覆盖原文件；压缩舱内可按 ⌘Z 撤销恢复。")
+                            : L10n.tr("保留原文件并在旁生成压缩副本，也可以在压缩舱结果上手动替换。")
+                    )
+                    .font(.system(size: 10))
+                    .foregroundStyle(.tertiary)
+
+                    if !settings.replaceOriginalByDefault {
+                        HStack(spacing: 8) {
+                            Image(systemName: "folder")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                            Text(
+                                model.requiresOutputFolderAuthorization
+                                    ? (model.outputFolderURL?.lastPathComponent ?? L10n.tr("输出文件夹无法访问"))
+                                    : (model.outputFolderURL?.lastPathComponent ?? L10n.tr("原文件同级目录"))
+                            )
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(model.requiresOutputFolderAuthorization ? .orange : .secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+
+                            Spacer()
+
+                            Button(L10n.tr("更改")) { model.chooseOutputFolder() }
+                                .buttonStyle(.softSurface(size: .mini))
+
+                            if model.outputFolderURL != nil || model.requiresOutputFolderAuthorization {
+                                Button(L10n.tr("默认")) { model.resetOutputFolder() }
+                                    .buttonStyle(.softSurface(size: .mini))
+                            }
+                        }
                     }
                 }
 
-
+                DisclosureGroup(L10n.tr("微调参数与高级规则"), isExpanded: $showingAdvancedCompression) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Divider().opacity(0.3)
+                        advancedImageSection
+                        Divider().opacity(0.3)
+                        advancedVideoSection
+                        Divider().opacity(0.3)
+                        advancedSavedProfilesSection
+                        Divider().opacity(0.3)
+                        advancedProRulesSection
+                    }
+                    .padding(.top, 8)
+                }
+                .font(.system(size: 11, weight: .medium))
+            }
+        }
     }
 
-    private var automaticProcessingCard: some View {
-        settingsCard(title: L10n.tr("自动静默压缩"), icon: "bolt.badge.automatic.fill") {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Toggle(L10n.tr("自动压缩剪贴板图片"), isOn: Binding(
-                            get: { settings.clipboardMonitoringEnabled },
-                            set: { model.setClipboardMonitoringEnabled($0) }
-                        ))
-                        Toggle(L10n.tr("自动监控指定文件夹"), isOn: Binding(
-                            get: { settings.folderMonitoringEnabled },
-                            set: { model.setFolderMonitoringEnabled($0) }
-                        ))
+    private var advancedImageSection: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text(L10n.tr("图片与动图压缩"))
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+
+            Picker(L10n.tr("文件输出格式"), selection: Binding(
+                get: { settings.imageFileOutputFormat },
+                set: { model.setImageFileOutputFormat($0) }
+            )) {
+                ForEach(ImageFileOutputFormat.allCases) { format in
+                    Text(L10n.tr(format.title))
+                        .tag(format)
+                        .disabled(format.typeIdentifier.map { !ImageCompressor.encodingAvailable(for: $0) } ?? false)
+                }
+            }
+
+            Picker(L10n.tr("最长边分辨率上限"), selection: Binding(
+                get: { settings.imageResizePreset },
+                set: { settings.setImageResizePreset($0) }
+            )) {
+                ForEach(ImageResizePreset.allCases) { preset in
+                    Text(L10n.tr(preset.title)).tag(preset)
+                }
+            }
+
+            Picker(L10n.tr("PNG 压缩模式"), selection: Binding(
+                get: { settings.pngOptimizationMode },
+                set: { settings.setPNGOptimizationMode($0) }
+            )) {
+                ForEach(PNGOptimizationMode.allCases) { mode in
+                    Text(L10n.tr(mode.title)).tag(mode)
+                }
+            }
+
+            HStack(spacing: 10) {
+                Text(L10n.tr("有损压缩画质"))
+                    .font(.system(size: 11))
+                Slider(value: Binding(
+                    get: { settings.imageQuality },
+                    set: { settings.setImageQuality($0) }
+                ), in: 0.4...0.96, step: 0.04)
+                Text("\(Int(settings.imageQuality * 100))%")
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .frame(width: 36, alignment: .trailing)
+            }
+
+            HStack(spacing: 8) {
+                Text(L10n.tr("图片体积上限"))
+                    .font(.system(size: 11))
+                Spacer()
+                TextField(L10n.tr("留空关闭"), text: $imageMaximumSizeText)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 96)
+                    .focused($isImageMaxSizeFocused)
+                    .onAppear {
+                        imageMaximumSizeText = settings.imageMaximumSizeMB.map { String(format: "%g", $0) } ?? ""
+                    }
+                    .onChange(of: imageMaximumSizeText) { value in
+                        var seenDot = false
+                        let filtered = String(value.filter { ch in
+                            if ch == "." {
+                                guard !seenDot else { return false }
+                                seenDot = true
+                                return true
+                            }
+                            return ch.isNumber
+                        }.prefix(7))
+                        if filtered != value {
+                            imageMaximumSizeText = filtered
+                        }
+                    }
+                    .onSubmit { commitImageMaximumSize() }
+                    .onChange(of: isImageMaxSizeFocused) { focused in
+                        if !focused { commitImageMaximumSize() }
+                    }
+                    .onChange(of: settings.imageMaximumSizeMB) { value in
+                        guard !isImageMaxSizeFocused else { return }
+                        let storedValue = value.map { String(format: "%g", $0) } ?? ""
+                        if storedValue != imageMaximumSizeText {
+                            imageMaximumSizeText = storedValue
+                        }
+                    }
+                Text("MB")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+
+            Toggle(L10n.tr("移除 EXIF、GPS 拍摄地点与隐私元数据"), isOn: Binding(
+                get: { settings.stripImageMetadata },
+                set: { settings.setStripImageMetadata($0) }
+            ))
+        }
+        .font(.system(size: 11))
+    }
+
+    private var advancedVideoSection: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text(L10n.tr("视频压制与静音转码"))
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+
+            Picker(L10n.tr("画质预设档位"), selection: Binding(
+                get: { settings.videoOutputPreset },
+                set: { model.setVideoOutputPreset($0) }
+            )) {
+                ForEach(VideoOutputPreset.allCases) { preset in
+                    Text(L10n.tr(preset.title)).tag(preset)
+                }
+            }
+
+            Picker(L10n.tr("视频编码格式"), selection: Binding(
+                get: { settings.videoCodecPreference },
+                set: { settings.setVideoCodecPreference($0) }
+            )) {
+                ForEach(VideoCodecPreference.allCases) { codec in
+                    Text(L10n.tr(codec.title)).tag(codec)
+                }
+            }
+
+            Picker(L10n.tr("目标码率品质"), selection: Binding(
+                get: { settings.videoBitrateTarget },
+                set: { settings.setVideoBitrateTarget($0) }
+            )) {
+                ForEach(VideoBitrateTarget.allCases) { target in
+                    Text(L10n.tr(target.title)).tag(target)
+                }
+            }
+
+            Picker(L10n.tr("帧率上限限制"), selection: Binding(
+                get: { settings.videoFrameRate },
+                set: { settings.setVideoFrameRate($0) }
+            )) {
+                ForEach(VideoFrameRate.allCases) { rate in
+                    Text(rate == .original ? L10n.tr("保持原帧率") : L10n.tr("最高 %d fps", rate.rawValue)).tag(rate)
+                }
+            }
+
+            Toggle(L10n.tr("保留视频原音频轨道"), isOn: Binding(
+                get: { settings.videoIncludesAudio },
+                set: { settings.setVideoIncludesAudio($0) }
+            ))
+
+            HStack(spacing: 8) {
+                Text(L10n.tr("自定义体积上限"))
+                    .font(.system(size: 11))
+                Spacer()
+                TextField(L10n.tr("留空使用预设"), text: $videoMaximumSizeText)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 96)
+                    .onAppear {
+                        videoMaximumSizeText = settings.videoMaximumSizeMB.map(String.init) ?? ""
+                    }
+                    .onChange(of: videoMaximumSizeText) { value in
+                        let digits = String(value.filter(\.isNumber).prefix(4))
+                        if digits != value {
+                            videoMaximumSizeText = digits
+                            return
+                        }
+                        guard let requestedSize = Int(digits) else {
+                            settings.setVideoMaximumSizeMB(nil)
+                            return
+                        }
+                        let boundedSize = min(requestedSize, 5_000)
+                        if boundedSize != requestedSize {
+                            videoMaximumSizeText = String(boundedSize)
+                        }
+                        settings.setVideoMaximumSizeMB(boundedSize)
+                    }
+                    .onChange(of: settings.videoMaximumSizeMB) { value in
+                        let storedValue = value.map(String.init) ?? ""
+                        if storedValue != videoMaximumSizeText {
+                            videoMaximumSizeText = storedValue
+                        }
+                    }
+                Text("MB")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .font(.system(size: 11))
+    }
+
+    private var advancedSavedProfilesSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                TextField(L10n.tr("方案名称（例如：微信公众号图）"), text: $newProfileName)
+                    .textFieldStyle(.roundedBorder)
+                Button(L10n.tr("保存当前配置")) {
+                    guard settings.saveCurrentProfile(name: newProfileName) != nil else { return }
+                    newProfileName = ""
+                }
+                .buttonStyle(.softSurface(size: .small))
+                .disabled(newProfileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+
+            if !settings.savedProfiles.isEmpty {
+                VStack(spacing: 4) {
+                    ForEach(settings.savedProfiles) { profile in
+                        HStack {
+                            Text(profile.name)
+                                .font(.system(size: 11, weight: .medium))
+                                .lineLimit(1)
+                            Spacer()
+                            Button(L10n.tr("应用")) { model.applySavedProfile(profile) }
+                                .buttonStyle(.softSurface(size: .mini))
+                            Button {
+                                settings.deleteProfile(profile.id)
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.system(size: 10))
+                            }
+                            .buttonStyle(.iconCircle(size: 20, destructive: true))
+                            .help(L10n.tr("删除此配置"))
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(DesignTokens.cardFill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                }
+            }
+        }
+    }
+
+    private var advancedProRulesSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(L10n.tr("PDF 与 Pro 高级规则"))
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+
+            if !purchaseManager.isPro {
+                Button(L10n.tr("解锁 PDF 高级压缩")) { model.requestPro(for: .pdfCompression) }
+                    .buttonStyle(.softSurface(prominent: true, size: .small))
+            }
+
+            ForEach(ProFeature.allCases.filter { $0 != .fileWebPOutput }) { feature in
+                Toggle(isOn: Binding(
+                    get: { settings.isEnabled(feature) },
+                    set: { model.setProFeature(feature, enabled: $0) }
+                )) {
+                    VStack(alignment: .leading, spacing: 1.5) {
+                        Text(L10n.tr(feature.title))
+                            .font(.system(size: 11, weight: .medium))
+                        Text(L10n.tr(feature.detail))
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .disabled(
+                    (feature == .clipboardWebPOutput || feature == .fileWebPOutput)
+                        && !ImageCompressor.webPEncodingAvailable
+                )
+            }
+
+            Toggle(L10n.tr("拖入文件夹时保留子目录结构"), isOn: Binding(
+                get: { settings.preserveFolderStructure },
+                set: { model.setPreserveFolderStructure($0) }
+            ))
+        }
+        .font(.system(size: 11))
+    }
+
+    // MARK: - 2. Drop Zone & Shortcuts
+
+    private var dropZoneAndShortcutsCard: some View {
+        settingsCard(title: L10n.tr("压缩舱与快捷键"), icon: "macwindow.on.rectangle") {
+            VStack(alignment: .leading, spacing: 10) {
+                Toggle(L10n.tr("常驻屏幕边缘（离开自动收起）"), isOn: Binding(
+                    get: { settings.dropZoneAlwaysOnEdge },
+                    set: { settings.setDropZoneAlwaysOnEdge($0) }
+                ))
+
+                Toggle(L10n.tr("拖文件晃动鼠标呼出压缩舱"), isOn: Binding(
+                    get: { settings.dropZoneShakeToSummonEnabled },
+                    set: { settings.setDropZoneShakeToSummonEnabled($0) }
+                ))
+
+                Toggle(L10n.tr("启用全局快捷键"), isOn: Binding(
+                    get: { settings.globalHotkeysEnabled },
+                    set: { model.setGlobalHotkeysEnabled($0) }
+                ))
+
+                if settings.globalHotkeysEnabled {
+                    VStack(spacing: 6) {
+                        HotKeyRecorderRow(
+                            title: L10n.tr("唤出 / 收起压缩舱"),
+                            shortcut: settings.toggleDropZoneShortcut,
+                            defaultShortcut: .defaultToggleDropZone,
+                            hasConflict: model.toggleDropZoneHotkeyConflict,
+                            onRecordingChanged: { model.setHotkeysSuspended($0) },
+                            onShortcutChanged: { model.setToggleDropZoneShortcut($0) }
+                        )
+
+                        HotKeyRecorderRow(
+                            title: L10n.tr("压缩剪贴板"),
+                            shortcut: settings.compressClipboardShortcut,
+                            defaultShortcut: .defaultCompressClipboard,
+                            hasConflict: model.compressClipboardHotkeyConflict,
+                            onRecordingChanged: { model.setHotkeysSuspended($0) },
+                            onShortcutChanged: { model.setCompressClipboardShortcut($0) }
+                        )
+                    }
+                    .transition(.opacity)
+                }
+
+                Text(L10n.tr("直接拖动压缩舱靠近屏幕左、右或顶部边缘即可自动吸附停靠。"))
+                    .font(.system(size: 10))
+                    .foregroundStyle(.tertiary)
+            }
+            .font(.system(size: 11))
+            .animation(reduceMotion ? nil : DesignTokens.quickSpring, value: settings.globalHotkeysEnabled)
+        }
+    }
+
+    // MARK: - 3. Automation
+
+    private var automationCard: some View {
+        settingsCard(title: L10n.tr("自动静默处理"), icon: "bolt.badge.automatic.fill") {
+            VStack(alignment: .leading, spacing: 10) {
+                Toggle(L10n.tr("自动压缩剪贴板图片"), isOn: Binding(
+                    get: { settings.clipboardMonitoringEnabled },
+                    set: { model.setClipboardMonitoringEnabled($0) }
+                ))
+
+                Toggle(L10n.tr("自动监控指定文件夹"), isOn: Binding(
+                    get: { settings.folderMonitoringEnabled },
+                    set: { model.setFolderMonitoringEnabled($0) }
+                ))
+
+                if !model.monitoredFolders.isEmpty {
+                    VStack(spacing: 6) {
+                        ForEach(model.monitoredFolders) { folder in
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 8) {
+                                    Image(systemName: model.isFolderWatching(folder) ? "folder.badge.gearshape" : "folder")
+                                        .foregroundStyle(Color.accentColor)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(folder.displayName)
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .lineLimit(1)
+                                        Text(folder.path)
+                                            .font(.system(size: 9.5))
+                                            .foregroundStyle(.tertiary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer(minLength: 4)
+                                    Button {
+                                        model.removeWatchedFolder(folder)
+                                    } label: {
+                                        Image(systemName: "minus")
+                                            .font(.system(size: 10, weight: .bold))
+                                    }
+                                    .buttonStyle(.iconCircle(size: 20, destructive: true))
+                                    .help(L10n.tr("移除此监控文件夹"))
+                                }
+
+                                FolderRuleEditor(model: model, folder: folder)
+                            }
+                            if folder.id != model.monitoredFolders.last?.id {
+                                Divider().opacity(0.3)
+                            }
+                        }
+                    }
+                }
+
+                HStack {
+                    Button {
+                        model.chooseWatchedFolder()
+                    } label: {
+                        Label(L10n.tr("添加监控目录"), systemImage: "plus")
+                    }
+                    .buttonStyle(.softSurface(size: .small))
+
+                    Spacer()
+
+                    if !model.monitoredFolders.isEmpty {
+                        StatusBadge(
+                            title: model.isWatchingFolder ? L10n.tr("监控中") : L10n.tr("已暂停"),
+                            color: model.isWatchingFolder ? DesignTokens.emerald : .secondary,
+                            isSubtle: true
+                        )
+                    }
+                }
+
+                DisclosureGroup(L10n.tr("提示反馈与自动化扩展"), isExpanded: $showingAdvancedAutomation) {
+                    VStack(alignment: .leading, spacing: 9) {
+                        Divider().opacity(0.3)
+
                         Toggle(L10n.tr("压缩完成后发送系统通知"), isOn: Binding(
                             get: { settings.notificationsEnabled },
                             set: { model.setNotificationsEnabled($0) }
                         ))
+
                         Toggle(L10n.tr("压缩完成后播放提示音"), isOn: Binding(
                             get: { settings.completionSoundEnabled },
                             set: { settings.setCompletionSoundEnabled($0) }
@@ -119,12 +619,10 @@ struct SettingsView: View {
                                     Image(systemName: "speaker.wave.2")
                                         .font(.system(size: 11))
                                 }
-                                .buttonStyle(.iconCircle(size: 24))
+                                .buttonStyle(.iconCircle(size: 22))
                                 .help(L10n.tr("试听此音效"))
-                                .accessibilityLabel(L10n.tr("试听此音效"))
                             }
-                            .padding(.leading, 18)
-                            .transition(.opacity.combined(with: .move(edge: .top)))
+                            .padding(.leading, 16)
                         }
 
                         Toggle(L10n.tr("启用触觉震动反馈 (Force Touch)"), isOn: Binding(
@@ -132,626 +630,114 @@ struct SettingsView: View {
                             set: { settings.setHapticFeedbackEnabled($0) }
                         ))
 
-                        Toggle(L10n.tr("全局快捷键压缩剪贴板 (⌘⇧C / ⌘⇧A)"), isOn: Binding(
-                            get: { settings.globalHotkeysEnabled },
-                            set: { model.setGlobalHotkeysEnabled($0) }
-                        ))
+                        if !settings.automationRecipes.isEmpty {
+                            Divider().opacity(0.3)
+                            Text(L10n.tr("自动化流程配方"))
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.secondary)
 
-                        Text(L10n.tr("DropSqueeze 始终保留原文件并在后台静默输出更小副本；剪贴板处理不会产生冗余文件。"))
-                            .font(.system(size: 10))
-                            .foregroundStyle(.tertiary)
-                    }
-                    .animation(DesignTokens.quickSpring, value: settings.completionSoundEnabled)
-                }
-
-    }
-
-    private var dropZoneCard: some View {
-        settingsCard(title: L10n.tr("压缩仓"), icon: "macwindow.on.rectangle") {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text(L10n.tr("停靠位置"))
-                        .font(.system(size: 11, weight: .medium))
-                    Spacer()
-                    Picker("", selection: Binding(
-                        get: { settings.dropZoneDockPosition },
-                        set: { settings.setDropZoneDockPosition($0) }
-                    )) {
-                        ForEach(DropZoneDockPosition.allCases) { position in
-                            Text(L10n.tr(position.title)).tag(position)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    .frame(width: 170)
-                }
-
-                Toggle(L10n.tr("拖文件晃动鼠标呼出压缩仓"), isOn: Binding(
-                    get: { settings.dropZoneShakeToSummonEnabled },
-                    set: { settings.setDropZoneShakeToSummonEnabled($0) }
-                ))
-
-                Toggle(L10n.tr("固定压缩仓（拖出结果后不自动隐藏）"), isOn: Binding(
-                    get: { settings.dropZonePinned },
-                    set: { settings.setDropZonePinned($0) }
-                ))
-
-                Text(L10n.tr("开启全局快捷键后，可随时按 ⌥⇧D 显示或隐藏压缩仓。"))
-                    .font(.system(size: 10))
-                    .foregroundStyle(.tertiary)
-            }
-        }
-        .sheet(isPresented: $showingOpenSourceLicenses) {
-            OpenSourceLicensesView()
-        }
-    }
-
-    private var outputDirectoryCard: some View {
-        settingsCard(title: L10n.tr("保存与输出目录"), icon: "folder.fill") {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 8) {
-                            Image(systemName: model.outputFolderURL == nil ? "folder" : "folder.badge.gearshape")
-                                .foregroundStyle(Color.accentColor)
-                            Text(
-                                model.requiresOutputFolderAuthorization
-                                    ? (model.outputFolderURL?.lastPathComponent ?? L10n.tr("输出文件夹无法访问"))
-                                    : (model.outputFolderURL?.lastPathComponent ?? L10n.tr("默认保存到原文件所在同级目录"))
-                            )
-                            .font(.system(size: 11, weight: .medium))
-                            .lineLimit(2)
-                            .fixedSize(horizontal: false, vertical: true)
-                        }
-
-                        if let outputFolderURL = model.outputFolderURL {
-                            Text(outputFolderURL.path)
-                                .font(.system(size: 10))
-                                .foregroundStyle(.tertiary)
-                                .lineLimit(2)
-                                .textSelection(.enabled)
-                        }
-
-                        if model.requiresOutputFolderAuthorization {
-                            Text(L10n.tr("请重新选择此文件夹授权，或恢复默认同级位置。"))
-                                .font(.system(size: 10))
-                                .foregroundStyle(.orange)
-                        }
-
-                        HStack(spacing: 8) {
-                            Button(L10n.tr("更改输出目录")) { model.chooseOutputFolder() }
-                                .buttonStyle(.softSurface(size: .small))
-
-                            if model.outputFolderURL != nil || model.requiresOutputFolderAuthorization {
-                                Button(L10n.tr("恢复默认同级")) { model.resetOutputFolder() }
-                                    .buttonStyle(.softSurface(size: .small))
-                            }
-                            Spacer()
-                        }
-
-                        Divider().opacity(0.3)
-
-                        Toggle(L10n.tr("拖入文件夹时保留子目录结构"), isOn: Binding(
-                            get: { settings.preserveFolderStructure },
-                            set: { model.setPreserveFolderStructure($0) }
-                        ))
-                    }
-                }
-
-    }
-
-    private var videoTranscodingCard: some View {
-        settingsCard(title: L10n.tr("视频压制与静音转码"), icon: "film.stack.fill") {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Picker(L10n.tr("画质预设档位"), selection: Binding(
-                            get: { settings.videoOutputPreset },
-                            set: { model.setVideoOutputPreset($0) }
-                        )) {
-                            ForEach(VideoOutputPreset.allCases) { preset in
-                                Text(L10n.tr(preset.title)).tag(preset)
-                            }
-                        }
-
-                        Picker(L10n.tr("视频编码格式"), selection: Binding(
-                            get: { settings.videoCodecPreference },
-                            set: { settings.setVideoCodecPreference($0) }
-                        )) {
-                            ForEach(VideoCodecPreference.allCases) { codec in
-                                Text(L10n.tr(codec.title)).tag(codec)
-                            }
-                        }
-
-                        Picker(L10n.tr("目标码率品质"), selection: Binding(
-                            get: { settings.videoBitrateTarget },
-                            set: { settings.setVideoBitrateTarget($0) }
-                        )) {
-                            ForEach(VideoBitrateTarget.allCases) { target in
-                                Text(L10n.tr(target.title)).tag(target)
-                            }
-                        }
-
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(L10n.tr("帧率上限限制"))
-                                .font(.system(size: 11))
-                            Picker("", selection: Binding(
-                                get: { settings.videoFrameRate },
-                                set: { settings.setVideoFrameRate($0) }
-                            )) {
-                                ForEach(VideoFrameRate.allCases) { rate in
-                                    Text(rate == .original ? L10n.tr("保持原帧率") : L10n.tr("最高 %d fps", rate.rawValue)).tag(rate)
-                                }
-                            }
-                            .labelsHidden()
-                            .pickerStyle(.menu)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-
-                        Toggle(L10n.tr("保留视频原音频轨道"), isOn: Binding(
-                            get: { settings.videoIncludesAudio },
-                            set: { settings.setVideoIncludesAudio($0) }
-                        ))
-
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(L10n.tr("自定义体积上限"))
-                                .font(.system(size: 11))
-                            HStack(spacing: 8) {
-                                TextField(L10n.tr("留空使用预设"), text: $videoMaximumSizeText)
-                                    .textFieldStyle(.roundedBorder)
-                                    .frame(maxWidth: .infinity)
-                                    .onAppear {
-                                        videoMaximumSizeText = settings.videoMaximumSizeMB.map(String.init) ?? ""
-                                    }
-                                    .onChange(of: videoMaximumSizeText) { value in
-                                        let digits = String(value.filter(\.isNumber).prefix(4))
-                                        if digits != value {
-                                            videoMaximumSizeText = digits
-                                            return
-                                        }
-                                        guard let requestedSize = Int(digits) else {
-                                            settings.setVideoMaximumSizeMB(nil)
-                                            return
-                                        }
-                                        let boundedSize = min(requestedSize, 5_000)
-                                        if boundedSize != requestedSize {
-                                            videoMaximumSizeText = String(boundedSize)
-                                        }
-                                        settings.setVideoMaximumSizeMB(boundedSize)
-                                    }
-                                    .onChange(of: settings.videoMaximumSizeMB) { value in
-                                        let storedValue = value.map(String.init) ?? ""
-                                        if storedValue != videoMaximumSizeText {
-                                            videoMaximumSizeText = storedValue
-                                        }
-                                    }
-                                Text("MB")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-
-                        Text(L10n.tr("关闭保留音频将自动剥离音频音轨，录屏体积可减小 30%–60% 并彻底消除环境杂音。"))
-                            .font(.system(size: 10))
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-
-    }
-
-    private var presetsAndProfilesCard: some View {
-        settingsCard(title: L10n.tr("平台一键预设与方案"), icon: "slider.horizontal.3") {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text(L10n.tr("一键应用符合各主流工作流的硬指标参数配置："))
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), alignment: .leading, spacing: 6) {
-                            ForEach(CompressionScenario.allCases) { scenario in
-                                let isRecentlyApplied = recentlyAppliedScenario == scenario
-                                Button {
-                                    model.applyCompressionScenario(scenario)
-                                    withAnimation(DesignTokens.quickSpring) {
-                                        recentlyAppliedScenario = scenario
-                                    }
-                                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
-                                        if recentlyAppliedScenario == scenario {
-                                            withAnimation(DesignTokens.quickSpring) {
-                                                recentlyAppliedScenario = nil
-                                            }
-                                        }
-                                    }
-                                } label: {
-                                    Text(scenario.requiredProFeature == nil ? L10n.tr(scenario.title) : "\(L10n.tr(scenario.title)) · Pro")
-                                        .lineLimit(1)
-                                        .minimumScaleFactor(0.8)
-                                }
-                                .buttonStyle(.softSurface(
-                                    prominent: isRecentlyApplied,
-                                    tint: isRecentlyApplied ? DesignTokens.emerald : .accentColor,
-                                    size: .small,
-                                    fullWidth: true
-                                ))
-                                .help(L10n.tr(scenario.detail))
-                            }
-                        }
-
-                        HStack(spacing: 8) {
-                            TextField(L10n.tr("方案名称（例如：微信公众号图）"), text: $newProfileName)
-                                .textFieldStyle(.roundedBorder)
-                            Button(L10n.tr("保存当前配置")) {
-                                guard settings.saveCurrentProfile(name: newProfileName) != nil else { return }
-                                newProfileName = ""
-                            }
-                            .buttonStyle(.softSurface(size: .small))
-                            .disabled(newProfileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        }
-
-                        if !settings.savedProfiles.isEmpty {
-                            VStack(spacing: 4) {
-                                ForEach(settings.savedProfiles) { profile in
-                                    HStack {
-                                        Text(profile.name)
-                                            .font(.system(size: 11, weight: .medium))
-                                            .lineLimit(1)
-                                        Spacer()
-                                        Button(L10n.tr("应用")) { model.applySavedProfile(profile) }
-                                            .buttonStyle(.softSurface(size: .mini))
-                                        Button {
-                                            settings.deleteProfile(profile.id)
-                                        } label: {
-                                            Image(systemName: "trash")
-                                                .font(.system(size: 10))
-                                        }
-                                        .buttonStyle(.iconCircle(size: 22, destructive: true))
-                                        .help(L10n.tr("删除此配置"))
-                                        .accessibilityLabel(L10n.tr("删除此配置"))
-                                    }
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 5)
-                                    .background(DesignTokens.cardFill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                            .strokeBorder(DesignTokens.cardBorder, lineWidth: 0.5)
-                                    )
-                                }
-                            }
-                            .animation(DesignTokens.smoothSpring, value: settings.savedProfiles.count)
-                        }
-                    }
-                }
-
-    }
-
-    private var imageAndGifCard: some View {
-        settingsCard(title: L10n.tr("图片与动图压缩"), icon: "photo.fill") {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Picker(L10n.tr("文件输出格式"), selection: Binding(
-                            get: { settings.imageFileOutputFormat },
-                            set: { model.setImageFileOutputFormat($0) }
-                        )) {
-                            ForEach(ImageFileOutputFormat.allCases) { format in
-                                Text(L10n.tr(format.title))
-                                    .tag(format)
-                                    .disabled(format.typeIdentifier.map { !ImageCompressor.encodingAvailable(for: $0) } ?? false)
-                            }
-                        }
-
-                        Picker(L10n.tr("最长边分辨率上限"), selection: Binding(
-                            get: { settings.imageResizePreset },
-                            set: { settings.setImageResizePreset($0) }
-                        )) {
-                            ForEach(ImageResizePreset.allCases) { preset in
-                                Text(L10n.tr(preset.title)).tag(preset)
-                            }
-                        }
-
-                        Picker(L10n.tr("PNG 压缩模式"), selection: Binding(
-                            get: { settings.pngOptimizationMode },
-                            set: { settings.setPNGOptimizationMode($0) }
-                        )) {
-                            ForEach(PNGOptimizationMode.allCases) { mode in
-                                Text(L10n.tr(mode.title)).tag(mode)
-                            }
-                        }
-
-                        Text(L10n.tr("智能压缩采用感知调色板量化，可大幅缩减 PNG 体积并完整保留半透明；高画质与归档场景默认无损。"))
-                            .font(.system(size: 10))
-                            .foregroundStyle(.tertiary)
-
-                        HStack(spacing: 10) {
-                            Text(L10n.tr("有损压缩画质"))
-                                .font(.system(size: 11))
-                            Slider(value: Binding(
-                                get: { settings.imageQuality },
-                                set: { settings.setImageQuality($0) }
-                            ), in: 0.4...0.96, step: 0.04)
-                            Text("\(Int(settings.imageQuality * 100))%")
-                                .font(.system(size: 11, weight: .semibold, design: .rounded))
-                                .monospacedDigit()
-                                .frame(width: 36, alignment: .trailing)
-                        }
-
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(L10n.tr("图片体积上限"))
-                                .font(.system(size: 11))
-                            HStack(spacing: 8) {
-                                TextField(L10n.tr("留空关闭"), text: $imageMaximumSizeText)
-                                    .textFieldStyle(.roundedBorder)
-                                    .frame(maxWidth: .infinity)
-                                    .focused($isImageMaxSizeFocused)
-                                    .onAppear {
-                                        imageMaximumSizeText = settings.imageMaximumSizeMB.map { String(format: "%g", $0) } ?? ""
-                                    }
-                                    .onChange(of: imageMaximumSizeText) { value in
-                                        var seenDot = false
-                                        let filtered = String(value.filter { ch in
-                                            if ch == "." {
-                                                guard !seenDot else { return false }
-                                                seenDot = true
-                                                return true
-                                            }
-                                            return ch.isNumber
-                                        }.prefix(7))
-                                        if filtered != value {
-                                            imageMaximumSizeText = filtered
-                                        }
-                                    }
-                                    .onSubmit { commitImageMaximumSize() }
-                                    .onChange(of: isImageMaxSizeFocused) { focused in
-                                        if !focused { commitImageMaximumSize() }
-                                    }
-                                    .onChange(of: settings.imageMaximumSizeMB) { value in
-                                        guard !isImageMaxSizeFocused else { return }
-                                        let storedValue = value.map { String(format: "%g", $0) } ?? ""
-                                        if storedValue != imageMaximumSizeText {
-                                            imageMaximumSizeText = storedValue
-                                        }
-                                    }
-                                Text("MB")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-
-                        Toggle(L10n.tr("移除 EXIF、GPS 拍摄地点与隐私元数据"), isOn: Binding(
-                            get: { settings.stripImageMetadata },
-                            set: { settings.setStripImageMetadata($0) }
-                        ))
-
-                        Text(L10n.tr("设置体积上限后，DropSqueeze 会尽量以最高画质达标；动图仍保持 GIF 格式。剪贴板图片也使用此上限。"))
-                            .font(.system(size: 10))
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-
-    }
-
-    private var automationRecipesCard: some View {
-        settingsCard(title: L10n.tr("自动化流程配方"), icon: "arrow.triangle.2.circlepath") {
-                    VStack(alignment: .leading, spacing: 9) {
-                        Text(L10n.tr("把监控范围、压缩配置、文件筛选和输出命名保存成可复用配方；在其他监控目录中套用后，保存目录规则即可开始自动处理。"))
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-
-                        if settings.automationRecipes.isEmpty {
-                            Text(L10n.tr("配方会从监控目录规则中创建。添加一个目录并配置规则后，选择「保存为流程配方」。"))
-                                .font(.system(size: 10))
-                                .foregroundStyle(.tertiary)
-                        } else {
                             ForEach(settings.automationRecipes) { recipe in
                                 HStack(alignment: .top, spacing: 8) {
-                                    Image(systemName: recipe.isAvailable(savedProfiles: settings.savedProfiles)
-                                          ? "arrow.triangle.2.circlepath"
-                                          : "exclamationmark.triangle.fill")
-                                        .foregroundStyle(recipe.isAvailable(savedProfiles: settings.savedProfiles)
-                                                         ? Color.accentColor
-                                                         : Color.orange)
-                                        .frame(width: 16)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(recipe.name)
                                             .font(.system(size: 10.5, weight: .semibold))
                                         Text(recipe.summary(savedProfiles: settings.savedProfiles))
                                             .font(.system(size: 9.5))
                                             .foregroundStyle(.secondary)
-                                            .fixedSize(horizontal: false, vertical: true)
                                     }
-                                    Spacer(minLength: 2)
+                                    Spacer()
                                     Button {
                                         settings.deleteAutomationRecipe(recipe.id)
                                     } label: {
                                         Image(systemName: "trash")
                                             .font(.system(size: 10))
                                     }
-                                    .buttonStyle(.iconCircle(size: 22, destructive: true))
-                                    .help(L10n.tr("删除流程配方"))
-                                    .accessibilityLabel(L10n.tr("删除流程配方"))
-                                }
-                                .padding(.vertical, 4)
-                                if recipe.id != settings.automationRecipes.last?.id {
-                                    Divider().opacity(0.3)
-                                }
-                            }
-                            Text(L10n.tr("最多保存 %d 个配方。删除配方不会移除已保存到目录的规则。", RulesSettings.maximumAutomationRecipeCount))
-                                .font(.system(size: 9))
-                                .foregroundStyle(.tertiary)
-                        }
-                    }
-                    .animation(DesignTokens.smoothSpring, value: settings.automationRecipes.count)
-                }
-
-    }
-
-    private var monitoredFoldersCard: some View {
-        settingsCard(title: L10n.tr("文件夹实时自动监控"), icon: "folder.badge.gearshape") {
-                    VStack(alignment: .leading, spacing: 10) {
-                        if model.monitoredFolders.isEmpty {
-                            Text(L10n.tr("尚未添加监控文件夹。可将系统的「截屏」或「录屏」存放目录加入监控。"))
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.secondary)
-                        }
-
-                        ForEach(model.monitoredFolders) { folder in
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack(spacing: 8) {
-                                    Image(systemName: model.isFolderWatching(folder) ? "folder.badge.gearshape" : "folder")
-                                        .foregroundStyle(Color.accentColor)
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        Text(folder.displayName)
-                                            .font(.system(size: 11, weight: .semibold))
-                                            .lineLimit(1)
-                                        Text(folder.path)
-                                            .font(.system(size: 9.5))
-                                            .foregroundStyle(.tertiary)
-                                            .lineLimit(1)
-                                    }
-                                    Spacer(minLength: 4)
-                                    Button {
-                                        model.removeWatchedFolder(folder)
-                                    } label: {
-                                        Image(systemName: "minus")
-                                            .font(.system(size: 10, weight: .bold))
-                                    }
-                                    .buttonStyle(.iconCircle(size: 22, destructive: true))
-                                    .help(L10n.tr("移除此监控文件夹"))
-                                    .accessibilityLabel(L10n.tr("移除此监控文件夹"))
-                                }
-
-                                FolderRuleEditor(model: model, folder: folder)
-
-                                if folder.id != model.monitoredFolders.last?.id {
-                                    Divider().opacity(0.3)
+                                    .buttonStyle(.iconCircle(size: 20, destructive: true))
                                 }
                             }
                         }
+
+                        Divider().opacity(0.3)
 
                         HStack {
-                            Button {
-                                model.chooseWatchedFolder()
-                            } label: {
-                                Label(L10n.tr("添加监控目录"), systemImage: "plus")
-                            }
-                            .buttonStyle(.softSurface(size: .small))
-
-                            Spacer()
-
-                            if !model.monitoredFolders.isEmpty {
-                                StatusBadge(
-                                    title: model.isWatchingFolder ? L10n.tr("监控中") : L10n.tr("已暂停"),
-                                    color: model.isWatchingFolder ? DesignTokens.emerald : .secondary,
-                                    isSubtle: true
-                                )
-                            }
-                        }
-
-                        if !purchaseManager.isPro && !model.monitoredFolders.isEmpty {
-                            Text(L10n.tr("免费版可监控 1 个文件夹；添加更多目录需要 Pro 权限。"))
+                            Text(L10n.tr("命令行 CLI（支持 --max-mb / --webp / --mute）"))
                                 .font(.system(size: 10))
-                                .foregroundStyle(.tertiary)
-                        }
-                    }
-                    .animation(DesignTokens.smoothSpring, value: model.monitoredFolders.count)
-                }
-
-    }
-
-    private var pdfAndProRulesCard: some View {
-        settingsCard(title: L10n.tr("PDF 与 Pro 高级规则"), icon: "sparkles") {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text(L10n.tr("Pro 可智能重采样优化 PDF 内嵌位图，保留全部矢量文本与表格结构。"))
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-
-                        if !purchaseManager.isPro {
-                            Button(L10n.tr("解锁 PDF 高级压缩")) { model.requestPro(for: .pdfCompression) }
-                                .buttonStyle(.softSurface(prominent: true, size: .small))
-                        }
-
-                        Divider().opacity(0.3)
-
-                        ForEach(ProFeature.allCases.filter { $0 != .fileWebPOutput }) { feature in
-                            Toggle(isOn: Binding(
-                                get: { settings.isEnabled(feature) },
-                                set: { model.setProFeature(feature, enabled: $0) }
-                            )) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(L10n.tr(feature.title))
-                                        .font(.system(size: 11, weight: .medium))
-                                    Text(L10n.tr(feature.detail))
-                                        .font(.system(size: 10))
-                                        .foregroundStyle(.secondary)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                            }
-                            .disabled(
-                                (feature == .clipboardWebPOutput || feature == .fileWebPOutput)
-                                    && !ImageCompressor.webPEncodingAvailable
-                            )
-                        }
-                    }
-                }
-
-    }
-
-    private var shortcutsCard: some View {
-        settingsCard(title: L10n.tr("快捷指令与 Finder 联动"), icon: "command") {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(L10n.tr("在 macOS「快捷指令」中可直接调用“压缩媒体文件”动作；在 Finder 中右键快速操作亦可一键调用。"))
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-
-                        Divider().opacity(0.3)
-
-                        Text(L10n.tr("命令行 CLI（支持 --max-mb / --webp / --mute）"))
-                            .font(.system(size: 10.5, weight: .semibold))
-
-                        Button(L10n.tr("复制 CLI 命令")) {
-                            let executable = Bundle.main.executableURL?.path ?? "/Applications/DropSqueeze.app/Contents/MacOS/DropSqueeze"
-                            let command = "\"\(executable)\" compress --max-mb 10 "
-                            let pasteboard = NSPasteboard.general
-                            pasteboard.clearContents()
-                            pasteboard.setString(command, forType: .string)
-                        }
-                        .buttonStyle(.softSurface(size: .small))
-                    }
-                }
-
-    }
-
-    private var privacyCard: some View {
-        settingsCard(title: L10n.tr("隐私安全与数据保护"), icon: "lock.shield.fill") {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(L10n.tr("所有媒体运算 100% 在 Mac 本地完成；绝不上传任何图片、视频或剪贴板隐私。"))
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-
-                        HStack(spacing: 8) {
-                            Button(L10n.tr("查看隐私声明")) { model.requestPrivacyPolicy() }
-                                .buttonStyle(.softSurface(size: .small))
-
-                            Button(L10n.tr("开源许可")) { showingOpenSourceLicenses = true }
-                                .buttonStyle(.softSurface(size: .small))
-
+                                .foregroundStyle(.secondary)
                             Spacer()
-
-                            Button(L10n.tr("清空本地历史记录")) { model.clearHistory() }
-                                .buttonStyle(.softSurface(size: .small, destructive: true))
+                            Button(L10n.tr("复制 CLI 命令")) {
+                                let executable = Bundle.main.executableURL?.path ?? "/Applications/DropSqueeze.app/Contents/MacOS/DropSqueeze"
+                                let command = "\"\(executable)\" compress --max-mb 10 "
+                                let pasteboard = NSPasteboard.general
+                                pasteboard.clearContents()
+                                pasteboard.setString(command, forType: .string)
+                            }
+                            .buttonStyle(.softSurface(size: .mini))
                         }
                     }
+                    .padding(.top, 8)
                 }
+                .font(.system(size: 11, weight: .medium))
+            }
+            .font(.system(size: 11))
+        }
+    }
+
+    // MARK: - 4. General & About
+
+    private var generalAndAboutCard: some View {
+        settingsCard(title: L10n.tr("通用与隐私"), icon: "globe") {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text(L10n.tr("界面语言"))
+                        .font(.system(size: 11, weight: .medium))
+                    Spacer()
+                    Picker("", selection: $l10n.currentLanguage) {
+                        ForEach(AppLanguage.allCases) { lang in
+                            Text(lang.displayName).tag(lang)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .frame(width: 190)
+                }
+
+                Divider().opacity(0.3)
+
+                Text(L10n.tr("所有媒体运算 100% 在 Mac 本地完成；绝不上传任何图片、视频或剪贴板隐私。"))
+                    .font(.system(size: 10))
+                    .foregroundStyle(.tertiary)
+
+                HStack(spacing: 8) {
+                    Button(L10n.tr("查看隐私声明")) { model.requestPrivacyPolicy() }
+                        .buttonStyle(.softSurface(size: .mini))
+
+                    Button(L10n.tr("开源许可")) { showingOpenSourceLicenses = true }
+                        .buttonStyle(.softSurface(size: .mini))
+
+                    Spacer()
+
+                    Button(L10n.tr("清空本地历史记录")) { model.clearHistory() }
+                        .buttonStyle(.softSurface(size: .mini, destructive: true))
+                }
+            }
+        }
     }
 
     // MARK: - Pro Status Header
 
     private var proStatusHeader: some View {
         HStack(spacing: 11) {
-            AppBrandIcon(size: 34)
+            AppBrandIcon(size: 32)
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(purchaseManager.isPro ? L10n.tr("DropSqueeze Pro 已激活") : L10n.tr("DropSqueeze 免费版"))
-                        .font(.system(size: 13, weight: .bold))
+                        .font(.system(size: 12.5, weight: .bold))
                     if purchaseManager.isPro {
                         StatusBadge(title: "PRO", color: .accentColor)
                     }
                 }
                 Text(purchaseManager.isPro ? L10n.tr("享有无限自动处理、PDF 重采样、多目录监控与全量高级规则") : L10n.tr("每日免费额度：图片 15 张 · 视频 3 个 · 单目录监控"))
-                    .font(.system(size: 10))
+                    .font(.system(size: 9.5))
                     .foregroundStyle(.secondary)
             }
 
@@ -762,15 +748,15 @@ struct SettingsView: View {
                     .buttonStyle(.softSurface(prominent: true, size: .small))
             }
         }
-        .padding(12)
+        .padding(11)
         .background(
             purchaseManager.isPro
                 ? Color.accentColor.opacity(0.08)
                 : DesignTokens.cardFill,
-            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+            in: RoundedRectangle(cornerRadius: 11, style: .continuous)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .strokeBorder(
                     purchaseManager.isPro ? Color.accentColor.opacity(0.25) : DesignTokens.cardBorder,
                     lineWidth: 1
@@ -778,7 +764,7 @@ struct SettingsView: View {
         )
     }
 
-    // MARK: - Reusable Settings Card Container
+    // MARK: - Helpers
 
     @ViewBuilder
     private func settingsCard<Content: View>(
@@ -810,6 +796,7 @@ struct SettingsView: View {
                 .strokeBorder(DesignTokens.cardBorder, lineWidth: 1)
         )
     }
+
     private func commitImageMaximumSize() {
         guard !imageMaximumSizeText.isEmpty else {
             settings.setImageMaximumSizeMB(nil)
@@ -822,6 +809,130 @@ struct SettingsView: View {
         let bounded = min(max(requested, ImageOutputSizeLimit.minimumMegabytes), ImageOutputSizeLimit.maximumMegabytes)
         settings.setImageMaximumSizeMB(bounded)
         imageMaximumSizeText = String(format: "%g", bounded)
+    }
+}
+
+// MARK: - Hotkey Recorder Row
+
+struct HotKeyRecorderRow: View {
+    let title: String
+    let shortcut: HotKeyShortcut?
+    let defaultShortcut: HotKeyShortcut
+    let hasConflict: Bool
+    let onRecordingChanged: (Bool) -> Void
+    let onShortcutChanged: (HotKeyShortcut?) -> Void
+
+    @State private var isRecording = false
+    @State private var keyMonitor: Any?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text(title)
+                    .font(.system(size: 11))
+                Spacer()
+
+                Button {
+                    if isRecording {
+                        stopRecording()
+                    } else {
+                        startRecording()
+                    }
+                } label: {
+                    Text(buttonLabel)
+                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(isRecording ? Color.accentColor : (shortcut == nil ? Color.secondary : Color.primary))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(
+                            isRecording ? Color.accentColor.opacity(0.14) : DesignTokens.controlFill,
+                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(
+                                    isRecording ? Color.accentColor : (hasConflict ? Color.orange : DesignTokens.cardBorder),
+                                    lineWidth: isRecording ? 1.25 : 0.75
+                                )
+                        )
+                }
+                .buttonStyle(.plain)
+
+                if shortcut != defaultShortcut {
+                    Button {
+                        stopRecording()
+                        onShortcutChanged(defaultShortcut)
+                    } label: {
+                        Image(systemName: "arrow.counterclockwise")
+                            .font(.system(size: 9, weight: .semibold))
+                    }
+                    .buttonStyle(.iconCircle(size: 20))
+                    .help(L10n.tr("恢复默认快捷键 (%@)", defaultShortcut.displayString))
+                }
+
+                if shortcut != nil {
+                    Button {
+                        stopRecording()
+                        onShortcutChanged(nil)
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 8.5, weight: .bold))
+                    }
+                    .buttonStyle(.iconCircle(size: 20))
+                    .help(L10n.tr("清除快捷键"))
+                }
+            }
+
+            if hasConflict {
+                Text(L10n.tr("快捷键与系统或其他应用冲突，请更换组合键。"))
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.orange)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(DesignTokens.cardFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(DesignTokens.cardBorder, lineWidth: 0.5)
+        )
+        .onDisappear {
+            stopRecording()
+        }
+    }
+
+    private var buttonLabel: String {
+        if isRecording {
+            return L10n.tr("按下快捷键…")
+        }
+        return shortcut?.displayString ?? L10n.tr("未设置")
+    }
+
+    private func startRecording() {
+        isRecording = true
+        onRecordingChanged(true)
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if event.keyCode == 53 && event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty {
+                stopRecording()
+                return nil
+            }
+            if let captured = HotKeyShortcut(event: event) {
+                stopRecording()
+                onShortcutChanged(captured)
+                return nil
+            }
+            return nil
+        }
+    }
+
+    private func stopRecording() {
+        guard isRecording else { return }
+        isRecording = false
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+            self.keyMonitor = nil
+        }
+        onRecordingChanged(false)
     }
 }
 

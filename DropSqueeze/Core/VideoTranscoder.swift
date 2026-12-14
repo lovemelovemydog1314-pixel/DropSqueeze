@@ -174,6 +174,7 @@ final class ExportSessionBox: @unchecked Sendable {
 final class VideoTranscoderCancellation: @unchecked Sendable {
     private let lock = NSLock()
     private var sessionBox: ExportSessionBox?
+    private var cancelHandlers: [UUID: @Sendable () -> Void] = [:]
     private var cancelled = false
 
     var isCancelled: Bool {
@@ -197,12 +198,38 @@ final class VideoTranscoderCancellation: @unchecked Sendable {
         lock.unlock()
     }
 
+    @discardableResult
+    func registerCancelHandler(_ handler: @escaping @Sendable () -> Void) -> UUID {
+        let token = UUID()
+        lock.lock()
+        let alreadyCancelled = cancelled
+        if !alreadyCancelled {
+            cancelHandlers[token] = handler
+        }
+        lock.unlock()
+        if alreadyCancelled {
+            handler()
+        }
+        return token
+    }
+
+    func unregisterCancelHandler(_ token: UUID) {
+        lock.lock()
+        cancelHandlers.removeValue(forKey: token)
+        lock.unlock()
+    }
+
     func cancel() {
         lock.lock()
         cancelled = true
         let sessionBox = self.sessionBox
+        let handlers = Array(cancelHandlers.values)
+        cancelHandlers.removeAll()
         lock.unlock()
         sessionBox?.value.cancelExport()
+        for handler in handlers {
+            handler()
+        }
     }
 }
 
@@ -252,6 +279,259 @@ enum VideoTranscoder {
                 throw VideoTranscodingError.invalidTrimRange
             }
         }
+
+        let fileManager = FileManager.default
+        let directory = outputDirectory ?? inputURL.deletingLastPathComponent()
+        let stem = inputURL.deletingPathExtension().lastPathComponent
+        let outputTag = trimRange == nil ? "-compressed" : "-edited"
+        let strictFileLengthLimit: Int64? = targetSizeMB.map { Int64($0) * 1_000_000 } ?? preset.fileLengthLimit
+
+        let sourceSize = try fileManager.attributesOfItem(atPath: inputURL.path)[.size] as? NSNumber
+        guard let sourceSize else { throw VideoTranscodingError.cannotCreateExport }
+
+        let sourceProfile = try await VideoInspector.inspect(
+            asset: sourceAsset,
+            url: inputURL,
+            fileSizeBytes: sourceSize.int64Value,
+            trimRange: trimRange
+        )
+        let assetDuration = try await sourceAsset.load(.duration)
+        let effectiveTimeRange = trimRange?.timeRange ?? CMTimeRange(start: .zero, duration: assetDuration)
+
+        var plan = VideoEncodingPlanner.plan(
+            source: sourceProfile,
+            preset: preset,
+            codecPreference: codec,
+            bitrateTarget: bitrateTarget,
+            maximumFrameRate: maximumFrameRate,
+            includesAudio: includesAudio,
+            strictFileLengthLimit: strictFileLengthLimit,
+            requiresSmallerOutput: requiresSmallerOutput
+        )
+
+        var progressStart = 0.0
+        if VideoPerceptualSampler.shouldSample(
+            source: sourceProfile,
+            bitrateTarget: bitrateTarget,
+            strictFileLengthLimit: strictFileLengthLimit
+        ) {
+            do {
+                let samplingOutcome = try await VideoPerceptualSampler.findOptimalQuality(
+                    asset: sourceAsset,
+                    source: sourceProfile,
+                    basePlan: plan,
+                    preset: preset,
+                    effectiveTimeRange: effectiveTimeRange,
+                    requiresSmallerOutput: requiresSmallerOutput,
+                    tempDirectory: directory,
+                    cancellation: cancellation,
+                    onProgress: onProgress
+                )
+                switch samplingOutcome {
+                case .skipAlreadyOptimal:
+                    throw VideoTranscodingError.outputNotSmaller
+                case .selectedQuality(let tunedQuality):
+                    plan = VideoEncodingPlanner.plan(
+                        source: sourceProfile,
+                        preset: preset,
+                        codecPreference: codec,
+                        bitrateTarget: bitrateTarget,
+                        maximumFrameRate: maximumFrameRate,
+                        includesAudio: includesAudio,
+                        strictFileLengthLimit: strictFileLengthLimit,
+                        requiresSmallerOutput: requiresSmallerOutput,
+                        qualityOverride: tunedQuality
+                    )
+                    progressStart = 0.12
+                }
+            } catch let error as VideoTranscodingError {
+                switch error {
+                case .cancelled, .outputNotSmaller:
+                    throw error
+                default:
+                    break
+                }
+            } catch {
+                // Sampling failure falls back to default quality planning seamlessly.
+            }
+        }
+
+        do {
+            if let hardwareResultURL = try await transcodeWithHardwarePipeline(
+                asset: sourceAsset,
+                sourceProfile: sourceProfile,
+                initialPlan: plan,
+                effectiveTimeRange: effectiveTimeRange,
+                directory: directory,
+                stem: stem,
+                outputTag: outputTag,
+                sourceSizeBytes: sourceSize.int64Value,
+                strictFileLengthLimit: strictFileLengthLimit,
+                requiresSmallerOutput: requiresSmallerOutput,
+                progressStart: progressStart,
+                cancellation: cancellation,
+                onProgress: onProgress
+            ) {
+                return hardwareResultURL
+            }
+        } catch let error as VideoTranscodingError {
+            switch error {
+            case .cancelled, .outputNotSmaller, .outputExceedsLimit, .invalidTrimRange:
+                throw error
+            case .cannotCreateExport, .exportFailed:
+                break
+            }
+        } catch {
+            // Fall through to legacy AVAssetExportSession fallback for unusual containers/codecs.
+        }
+
+        return try await transcodeWithLegacyExportSession(
+            inputURL: inputURL,
+            sourceAsset: sourceAsset,
+            sourceSize: sourceSize,
+            directory: directory,
+            stem: stem,
+            outputTag: outputTag,
+            preset: preset,
+            codec: codec,
+            bitrateTarget: bitrateTarget,
+            maximumFrameRate: maximumFrameRate,
+            includesAudio: includesAudio,
+            targetSizeMB: targetSizeMB,
+            strictFileLengthLimit: strictFileLengthLimit,
+            trimRange: trimRange,
+            requiresSmallerOutput: requiresSmallerOutput,
+            cancellation: cancellation,
+            onProgress: onProgress
+        )
+    }
+
+    private static func transcodeWithHardwarePipeline(
+        asset: AVAsset,
+        sourceProfile: VideoSourceProfile,
+        initialPlan: VideoEncodingPlan,
+        effectiveTimeRange: CMTimeRange,
+        directory: URL,
+        stem: String,
+        outputTag: String,
+        sourceSizeBytes: Int64,
+        strictFileLengthLimit: Int64?,
+        requiresSmallerOutput: Bool,
+        progressStart: Double = 0.0,
+        cancellation: VideoTranscoderCancellation?,
+        onProgress: (@Sendable (Double) -> Void)?
+    ) async throws -> URL? {
+        let fileManager = FileManager.default
+        let firstTempURL = directory.appendingPathComponent(".dropsqueeze-\(UUID().uuidString).mp4")
+        defer { try? fileManager.removeItem(at: firstTempURL) }
+
+        try await HardwareVideoPipeline.transcode(
+            asset: asset,
+            source: sourceProfile,
+            plan: initialPlan,
+            effectiveTimeRange: effectiveTimeRange,
+            outputURL: firstTempURL,
+            cancellation: cancellation,
+            onProgress: { p in
+                onProgress?(progressStart + p * (0.98 - progressStart))
+            }
+        )
+
+        guard let firstSizeNumber = try fileManager.attributesOfItem(atPath: firstTempURL.path)[.size] as? NSNumber,
+              firstSizeNumber.int64Value > 0 else {
+            throw VideoTranscodingError.exportFailed("无法读取转码结果大小")
+        }
+
+        var chosenTempURL = firstTempURL
+        var finalSize = firstSizeNumber.int64Value
+        var secondTempURL: URL?
+        defer {
+            if let secondTempURL { try? fileManager.removeItem(at: secondTempURL) }
+        }
+
+        if let strictFileLengthLimit, finalSize > strictFileLengthLimit {
+            if let correctivePlan = VideoEncodingPlanner.correctiveBitratePlan(
+                from: initialPlan,
+                source: sourceProfile,
+                strictFileLengthLimit: strictFileLengthLimit,
+                actualBytes: finalSize
+            ) {
+                let retryURL = directory.appendingPathComponent(".dropsqueeze-\(UUID().uuidString).mp4")
+                secondTempURL = retryURL
+                try await HardwareVideoPipeline.transcode(
+                    asset: asset,
+                    source: sourceProfile,
+                    plan: correctivePlan,
+                    effectiveTimeRange: effectiveTimeRange,
+                    outputURL: retryURL,
+                    cancellation: cancellation,
+                    onProgress: { retryProgress in
+                        onProgress?(0.7 + retryProgress * 0.28)
+                    }
+                )
+                if let retrySizeNumber = try fileManager.attributesOfItem(atPath: retryURL.path)[.size] as? NSNumber,
+                   retrySizeNumber.int64Value > 0 {
+                    chosenTempURL = retryURL
+                    finalSize = retrySizeNumber.int64Value
+                }
+            }
+            if finalSize > strictFileLengthLimit {
+                throw VideoTranscodingError.outputExceedsLimit
+            }
+        } else if requiresSmallerOutput,
+                  finalSize >= sourceSizeBytes,
+                  let fallbackPlan = VideoEncodingPlanner.bitrateCapFallbackPlan(from: initialPlan, source: sourceProfile) {
+            let retryURL = directory.appendingPathComponent(".dropsqueeze-\(UUID().uuidString).mp4")
+            secondTempURL = retryURL
+            try await HardwareVideoPipeline.transcode(
+                asset: asset,
+                source: sourceProfile,
+                plan: fallbackPlan,
+                effectiveTimeRange: effectiveTimeRange,
+                outputURL: retryURL,
+                cancellation: cancellation,
+                onProgress: { retryProgress in
+                    onProgress?(0.7 + retryProgress * 0.28)
+                }
+            )
+            if let retrySizeNumber = try fileManager.attributesOfItem(atPath: retryURL.path)[.size] as? NSNumber,
+               retrySizeNumber.int64Value > 0 {
+                chosenTempURL = retryURL
+                finalSize = retrySizeNumber.int64Value
+            }
+        }
+
+        guard !requiresSmallerOutput || finalSize < sourceSizeBytes else {
+            throw VideoTranscodingError.outputNotSmaller
+        }
+        guard cancellation?.isCancelled != true, !Task.isCancelled else {
+            throw VideoTranscodingError.cancelled
+        }
+
+        let outputURL = try SidecarOutput.publish(chosenTempURL, stem: stem, tag: outputTag, extension: "mp4")
+        onProgress?(1)
+        return outputURL
+    }
+
+    private static func transcodeWithLegacyExportSession(
+        inputURL: URL,
+        sourceAsset: AVURLAsset,
+        sourceSize: NSNumber,
+        directory: URL,
+        stem: String,
+        outputTag: String,
+        preset: VideoOutputPreset,
+        codec: VideoCodecPreference,
+        bitrateTarget: VideoBitrateTarget,
+        maximumFrameRate: VideoFrameRate,
+        includesAudio: Bool,
+        targetSizeMB: Int?,
+        strictFileLengthLimit: Int64?,
+        trimRange: VideoTrimRange?,
+        requiresSmallerOutput: Bool,
+        cancellation: VideoTranscoderCancellation?,
+        onProgress: (@Sendable (Double) -> Void)?
+    ) async throws -> URL {
         let asset: AVAsset
         do {
             if includesAudio {
@@ -263,10 +543,6 @@ enum VideoTranscoder {
             throw VideoTranscodingError.exportFailed(BackgroundLocalization.tr("无法保留视频轨道：%@", error.localizedDescription))
         }
         let fileManager = FileManager.default
-        let directory = outputDirectory ?? inputURL.deletingLastPathComponent()
-        let stem = inputURL.deletingPathExtension().lastPathComponent
-        let outputTag = trimRange == nil ? "-compressed" : "-edited"
-        let strictFileLengthLimit: Int64? = targetSizeMB.map { Int64($0) * 1_000_000 } ?? preset.fileLengthLimit
         var sessionFileLengthLimit = strictFileLengthLimit
         if bitrateTarget != .automatic, targetSizeMB == nil {
             let duration = try await asset.load(.duration)
@@ -277,8 +553,6 @@ enum VideoTranscoder {
             let bitrateBytes = Int64(desiredBytes.rounded(.down))
             sessionFileLengthLimit = sessionFileLengthLimit.map { min($0, bitrateBytes) } ?? bitrateBytes
         }
-        let sourceSize = try fileManager.attributesOfItem(atPath: inputURL.path)[.size] as? NSNumber
-        guard let sourceSize else { throw VideoTranscodingError.cannotCreateExport }
         let attemptNames = preset.exportAttempts(
             codec: codec,
             needsSizeFallback: strictFileLengthLimit != nil

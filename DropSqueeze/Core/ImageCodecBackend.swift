@@ -9,10 +9,16 @@ enum ImageCodecBackendKind: Sendable {
     case pureSwift
 }
 
+struct GIFFrameInput: Sendable {
+    let rgba: [UInt8]
+    let delayCentiseconds: UInt16
+}
+
 protocol ImageCodecBackend: Sendable {
     var backendName: String { get }
     var supportsWebPEncoding: Bool { get }
     var supportsMozJPEG: Bool { get }
+    var supportsGIFEncoding: Bool { get }
 
     func quantizePNG(
         rgba: [UInt8],
@@ -50,12 +56,23 @@ protocol ImageCodecBackend: Sendable {
         quality: Double,
         lossless: Bool
     ) -> Data?
+
+    func encodeGIF(
+        frames: [GIFFrameInput],
+        width: Int,
+        height: Int,
+        maxColors: Int,
+        quality: Int,
+        dithering: Float,
+        deduplicateStatic: Bool
+    ) -> Data?
 }
 
 struct PureSwiftImageCodecBackend: ImageCodecBackend {
     let backendName = "PureSwift"
     let supportsWebPEncoding = false
     let supportsMozJPEG = false
+    let supportsGIFEncoding = false
 
     func quantizePNG(
         rgba: [UInt8],
@@ -122,6 +139,18 @@ struct PureSwiftImageCodecBackend: ImageCodecBackend {
     ) -> Data? {
         nil
     }
+
+    func encodeGIF(
+        frames: [GIFFrameInput],
+        width: Int,
+        height: Int,
+        maxColors: Int,
+        quality: Int,
+        dithering: Float,
+        deduplicateStatic: Bool
+    ) -> Data? {
+        nil
+    }
 }
 
 #if canImport(ImageCodecKit)
@@ -129,6 +158,7 @@ struct NativeImageCodecKitBackend: ImageCodecBackend {
     let backendName = "ImageCodecKit"
     let supportsWebPEncoding = true
     let supportsMozJPEG = true
+    let supportsGIFEncoding = true
 
     static var isAvailable: Bool {
         ic_codec_version() > 0
@@ -287,6 +317,61 @@ struct NativeImageCodecKitBackend: ImageCodecBackend {
         defer { ic_buffer_free(buffer) }
 
         guard status == 0, let dataPtr = buffer.data, buffer.len > 0 else { return nil }
+        return Data(bytes: dataPtr, count: buffer.len)
+    }
+
+    func encodeGIF(
+        frames: [GIFFrameInput],
+        width: Int,
+        height: Int,
+        maxColors: Int,
+        quality: Int,
+        dithering: Float,
+        deduplicateStatic: Bool
+    ) -> Data? {
+        guard !frames.isEmpty,
+              width > 0, width <= Int(UInt16.max),
+              height > 0, height <= Int(UInt16.max) else {
+            return nil
+        }
+        let expectedBytes = width * height * 4
+        let clampedColors = UInt16(min(255, max(2, maxColors)))
+        let clampedQuality = UInt8(min(100, max(10, quality)))
+        let clampedDithering = min(1.0, max(0.0, dithering))
+
+        guard let encoder = ic_gif_encoder_new(
+            UInt16(width),
+            UInt16(height),
+            clampedColors,
+            clampedQuality,
+            clampedDithering,
+            4,
+            deduplicateStatic ? 1 : 0
+        ) else {
+            return nil
+        }
+        defer { ic_gif_encoder_free(encoder) }
+
+        for frame in frames {
+            guard frame.rgba.count == expectedBytes else { return nil }
+            let addStatus = frame.rgba.withUnsafeBufferPointer { ptr -> Int32 in
+                guard let base = ptr.baseAddress else { return -1 }
+                return ic_gif_encoder_add_frame(
+                    encoder,
+                    base,
+                    frame.rgba.count,
+                    max(2, frame.delayCentiseconds)
+                )
+            }
+            guard addStatus == 0 else { return nil }
+        }
+
+        var buffer = ICBuffer(data: nil, len: 0)
+        let finishStatus = ic_gif_encoder_finish(encoder, &buffer)
+        defer { ic_buffer_free(buffer) }
+        guard finishStatus == 0, let dataPtr = buffer.data, buffer.len > 0 else {
+            return nil
+        }
         return Data(bytes: dataPtr, count: buffer.len)
     }
 

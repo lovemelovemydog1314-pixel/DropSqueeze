@@ -7,6 +7,12 @@ use std::slice;
 use libimgquant::RGBA;
 use oxipng::{Options, StripChunks};
 
+mod gif_encoder;
+pub use gif_encoder::{
+    ic_gif_encoder_add_frame, ic_gif_encoder_finish, ic_gif_encoder_free, ic_gif_encoder_new,
+    ICGifEncoder,
+};
+
 #[repr(C)]
 pub struct ICBuffer {
     pub data: *mut u8,
@@ -22,7 +28,7 @@ impl Default for ICBuffer {
     }
 }
 
-fn into_ic_buffer(mut vec: Vec<u8>) -> ICBuffer {
+pub(crate) fn into_ic_buffer(mut vec: Vec<u8>) -> ICBuffer {
     vec.shrink_to_fit();
     let len = vec.len();
     let ptr = vec.as_mut_ptr();
@@ -32,7 +38,7 @@ fn into_ic_buffer(mut vec: Vec<u8>) -> ICBuffer {
 
 #[no_mangle]
 pub extern "C" fn ic_codec_version() -> u32 {
-    1
+    2
 }
 
 #[no_mangle]

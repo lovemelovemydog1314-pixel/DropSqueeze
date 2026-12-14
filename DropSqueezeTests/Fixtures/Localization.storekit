@@ -28,7 +28,7 @@
           "description": "一度の購入ですべての Pro 機能を無期限に利用できます。"
         }
       ],
-      "productID": "com.dropsqueeze.pro.lifetime",
+      "productID": "com.muzi.dropsqueeze.pro.lifetime",
       "referenceName": "Pro Lifetime (test only)",
       "type": "NonConsumable"
     }
@@ -74,7 +74,7 @@
               "description": "サブスクリプション期間中はすべての Pro 機能を利用できます。"
             }
           ],
-          "productID": "com.dropsqueeze.pro.annual",
+          "productID": "com.muzi.dropsqueeze.pro.annual",
           "recurringSubscriptionPeriod": "P1Y",
           "referenceName": "Pro Annual (test only)",
           "subscriptionGroupID": "D94B3BE0",

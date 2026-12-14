@@ -3,8 +3,8 @@ import Foundation
 import StoreKit
 
 enum ProProductID {
-    static let annual = "com.dropsqueeze.pro.annual"
-    static let lifetime = "com.dropsqueeze.pro.lifetime"
+    static let annual = "com.muzi.dropsqueeze.pro.annual"
+    static let lifetime = "com.muzi.dropsqueeze.pro.lifetime"
     static let all = [annual, lifetime]
 
     @MainActor static func localizedName(_ id: String) -> String? {

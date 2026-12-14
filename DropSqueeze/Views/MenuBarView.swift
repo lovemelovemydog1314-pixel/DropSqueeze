@@ -133,6 +133,8 @@ struct MenuBarView: View {
                 // Floating Notch / Drop Zone & Quick Actions
                 quickActionControls
 
+                quickStatusStrip
+
                 clipboardCollectionSection
 
                 // Monitored Folder Status
@@ -324,10 +326,11 @@ struct MenuBarView: View {
     // MARK: - Quick Action Controls
 
     private var quickActionControls: some View {
-        HStack(spacing: 8) {
+        let dropZoneShortcut = model.settings.toggleDropZoneShortcut?.displayString
+        return HStack(spacing: 8) {
             // DropZone toggle button
             Button {
-                withAnimation(DesignTokens.quickSpring) {
+                withAnimation(reduceMotion ? nil : DesignTokens.quickSpring) {
                     model.toggleDropZone()
                 }
             } label: {
@@ -335,15 +338,24 @@ struct MenuBarView: View {
                     Image(systemName: model.isDropZoneVisible ? "eye.slash.fill" : "hand.draw.fill")
                         .font(.system(size: 11))
                         .foregroundStyle(model.isDropZoneVisible ? Color.accentColor : Color.secondary)
-                    Text(model.isDropZoneVisible ? L10n.tr("隐藏压缩舱") : L10n.tr("屏幕边缘压缩舱"))
+                    Text(model.isDropZoneVisible ? L10n.tr("收起压缩舱") : L10n.tr("唤出压缩舱"))
                         .font(.system(size: 11, weight: .medium))
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                     Spacer()
-                    Circle()
-                        .fill(model.isDropZoneVisible ? Color.accentColor : Color.secondary.opacity(0.4))
-                        .frame(width: 6, height: 6)
-                        .scaleEffect(model.isDropZoneVisible ? 1.15 : 1.0)
+                    if let dropZoneShortcut, model.settings.globalHotkeysEnabled {
+                        Text(dropZoneShortcut)
+                            .font(.system(size: 9, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(DesignTokens.controlFill, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    } else {
+                        Circle()
+                            .fill(model.isDropZoneVisible ? Color.accentColor : Color.secondary.opacity(0.4))
+                            .frame(width: 6, height: 6)
+                            .scaleEffect(model.isDropZoneVisible ? 1.15 : 1.0)
+                    }
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 7)
@@ -367,31 +379,98 @@ struct MenuBarView: View {
         }
     }
 
-    private var clipboardCollectionSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .center, spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(L10n.tr("剪贴板收集栏"))
-                        .font(.system(size: 11, weight: .semibold))
-                    Text(L10n.tr("本次会话内存暂存 · 最多 %d 项，单图 10 MB", ClipboardCollectionBuffer.maximumItemCount))
-                        .font(.system(size: 9))
+    private var quickStatusStrip: some View {
+        HStack(spacing: 8) {
+            Menu {
+                ForEach([CompressionScenario.balanced, .messaging, .highQuality, .weChat, .emailAttachment, .webPublishing, .silentTutorial, .archive]) { scenario in
+                    Button {
+                        model.applyCompressionScenario(scenario)
+                    } label: {
+                        HStack {
+                            Text(scenario.requiredProFeature == nil ? L10n.tr(scenario.title) : "\(L10n.tr(scenario.title)) · Pro")
+                            if model.settings.activeScenario == scenario {
+                                Spacer()
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                    Text(model.settings.activeScenarioDisplayTitle)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 7.5, weight: .bold))
                         .foregroundStyle(.tertiary)
                 }
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+
+            Spacer()
+
+            Button {
+                withAnimation(reduceMotion ? nil : DesignTokens.quickSpring) {
+                    model.settings.setReplaceOriginalByDefault(!model.settings.replaceOriginalByDefault)
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: model.settings.replaceOriginalByDefault ? "arrow.triangle.2.circlepath" : "doc.on.doc")
+                        .font(.system(size: 9.5, weight: .semibold))
+                    Text(model.settings.replaceOriginalByDefault ? L10n.tr("替换原文件") : L10n.tr("保留副本"))
+                        .font(.system(size: 10, weight: .medium))
+                }
+                .foregroundStyle(model.settings.replaceOriginalByDefault ? Color.accentColor : Color.secondary)
+            }
+            .buttonStyle(.plain)
+            .help(L10n.tr("点击切换默认输出方式"))
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(DesignTokens.cardFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(DesignTokens.cardBorder, lineWidth: 0.75)
+        )
+    }
+
+    private var clipboardCollectionSection: some View {
+        let isExpanded = model.settings.clipboardCollectionEnabled || !model.clipboardCollectionItems.isEmpty
+        return VStack(alignment: .leading, spacing: isExpanded ? 8 : 0) {
+            HStack(alignment: .center, spacing: 8) {
+                Image(systemName: "doc.on.clipboard")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(model.settings.clipboardCollectionEnabled ? Color.accentColor : Color.secondary)
+                Text(L10n.tr("剪贴板收集栏"))
+                    .font(.system(size: 11, weight: .semibold))
+                if !model.clipboardCollectionItems.isEmpty {
+                    Text("\(model.clipboardCollectionItems.count)")
+                        .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(DesignTokens.controlFill, in: Capsule())
+                }
                 Spacer()
-                Toggle(L10n.tr("收集"), isOn: Binding(
+                Toggle("", isOn: Binding(
                     get: { model.settings.clipboardCollectionEnabled },
                     set: { model.setClipboardCollectionEnabled($0) }
                 ))
+                .labelsHidden()
                 .toggleStyle(.switch)
                 .controlSize(.mini)
                 .fixedSize()
             }
 
             if model.settings.clipboardCollectionEnabled && model.clipboardCollectionItems.isEmpty {
-                Label(L10n.tr("开启后，复制图片或 Finder 文件即可加入"), systemImage: "doc.on.clipboard")
+                Text(L10n.tr("开启后，复制图片或 Finder 文件即可加入"))
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
-                    .padding(.vertical, 4)
+                    .padding(.top, 2)
             } else if !model.clipboardCollectionItems.isEmpty {
                 HStack {
                     Text("\(model.clipboardCollectionItems.count) / \(ClipboardCollectionBuffer.maximumItemCount) \(L10n.tr("items_unit"))")
@@ -416,19 +495,16 @@ struct MenuBarView: View {
                 }
                 .scrollIndicators(.hidden)
                 .frame(height: 132)
-            } else {
-                Text(L10n.tr("收集已关闭；当前收集项会保留到退出应用或手动清空。"))
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .padding(.vertical, 4)
             }
         }
-        .padding(9)
-        .background(DesignTokens.cardFill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .padding(.horizontal, 10)
+        .padding(.vertical, isExpanded ? 9 : 7)
+        .background(DesignTokens.cardFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(DesignTokens.cardBorder, lineWidth: 0.75)
         )
+        .animation(reduceMotion ? nil : DesignTokens.quickSpring, value: isExpanded)
     }
 
     // MARK: - Watched Folder Card
@@ -1493,7 +1569,10 @@ struct VideoQuickEditView: View {
                     requiresSmallerOutput: false,
                     outputSuffix: "edited",
                     cancellation: cancellation,
-                    outputDirectory: outputDirectory
+                    outputDirectory: outputDirectory,
+                    onProgress: { value in
+                        Task { @MainActor in progress = value }
+                    }
                 )
             case .audio:
                 exportedURL = try await AudioExtractor.extractM4A(

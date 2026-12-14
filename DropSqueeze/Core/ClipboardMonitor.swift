@@ -145,7 +145,7 @@ struct ClipboardCollectionBuffer {
 }
 
 final class ClipboardMonitor {
-    static let processedPasteboardType = NSPasteboard.PasteboardType("com.dropsqueeze.processed")
+    static let processedPasteboardType = NSPasteboard.PasteboardType("com.muzi.dropsqueeze.processed")
 
     var onPayload: ((ClipboardPayload) -> Void)?
     var onChange: ((Int) -> Void)?

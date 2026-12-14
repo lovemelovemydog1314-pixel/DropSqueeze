@@ -111,18 +111,37 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
             self?.dismissMenuBarPopoverIfNeeded()
             self?.privacyPolicyWindow?.show()
         }
-        hotKeyManager = GlobalHotKeyManager(
+        let hotKeyManager = GlobalHotKeyManager(
             onStandardClipboardCompress: { [weak self] in self?.model.compressClipboardNow(aggressive: false) },
-            onAggressiveClipboardCompress: { [weak self] in self?.model.compressClipboardNow(aggressive: true) },
             onToggleDropZone: { [weak self] in self?.model.toggleDropZone() }
         )
-        hotKeyManager?.setEnabled(model.settings.globalHotkeysEnabled)
-        model.globalHotkeysChangedHandler = { [weak self] enabled in
-            self?.hotKeyManager?.setEnabled(enabled)
+        self.hotKeyManager = hotKeyManager
+        let syncHotkeys: () -> Void = { [weak self] in
+            guard let self, let manager = self.hotKeyManager else { return }
+            let result = manager.apply(
+                enabled: self.model.settings.globalHotkeysEnabled,
+                toggleDropZone: self.model.settings.toggleDropZoneShortcut,
+                compressClipboard: self.model.settings.compressClipboardShortcut
+            )
+            self.model.toggleDropZoneHotkeyConflict = !result.toggleDropZoneRegistered
+            self.model.compressClipboardHotkeyConflict = !result.compressClipboardRegistered
+        }
+        syncHotkeys()
+        model.globalHotkeysChangedHandler = { _ in
+            syncHotkeys()
+        }
+        model.hotkeysConfigChangedHandler = {
+            syncHotkeys()
+        }
+        model.hotkeysSuspendedChangedHandler = { [weak self] suspended in
+            self?.hotKeyManager?.setSuspended(suspended)
         }
         model.start()
         if model.isDropZoneVisible {
-            dropZonePanel?.show()
+            dropZonePanel?.restoreOnLaunch()
+        } else if model.settings.dropZoneAlwaysOnEdge,
+                  model.settings.dropZoneDockPosition != .floating {
+            dropZonePanel?.showAsPeekingIfEdgeDocked()
         }
     }
 

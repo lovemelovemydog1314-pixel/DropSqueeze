@@ -51,22 +51,27 @@ enum GIFGenerationError: LocalizedError {
 
 enum GIFGenerator {
     private static let maximumFramesPerSecond = 30.0
+    private static let autoGIFDefaultFPS = 15
+    private static let autoGIFDefaultMaxDimension = 960
     private static let maximumDuration = 15.0
     private static let maximumDimension = 1280.0
 
     static func generateSmallerGIF(
         from inputURL: URL,
         outputDirectory: URL? = nil,
-        cancellation: VideoTranscoderCancellation? = nil
+        cancellation: VideoTranscoderCancellation? = nil,
+        onProgress: (@Sendable (Double) -> Void)? = nil
     ) async throws -> URL {
         try await generateGIF(
             from: inputURL,
-            framesPerSecond: Int(maximumFramesPerSecond),
-            maximumDimension: Int(maximumDimension),
+            framesPerSecond: autoGIFDefaultFPS,
+            maximumDimension: autoGIFDefaultMaxDimension,
             requiresSmallerOutput: true,
             outputSuffix: "compressed",
+            deduplicateStatic: true,
             cancellation: cancellation,
-            outputDirectory: outputDirectory
+            outputDirectory: outputDirectory,
+            onProgress: onProgress
         )
     }
 
@@ -77,8 +82,11 @@ enum GIFGenerator {
         maximumDimension: Int = 720,
         requiresSmallerOutput: Bool = false,
         outputSuffix: String = "edited",
+        deduplicateStatic: Bool = false,
         cancellation: VideoTranscoderCancellation? = nil,
-        outputDirectory: URL? = nil
+        outputDirectory: URL? = nil,
+        backend: ImageCodecBackend = ImageCodecBackends.active,
+        onProgress: (@Sendable (Double) -> Void)? = nil
     ) async throws -> URL {
         guard cancellation?.isCancelled != true, !Task.isCancelled else { throw GIFGenerationError.cancelled }
         guard (1...Int(maximumFramesPerSecond)).contains(framesPerSecond),
@@ -124,7 +132,10 @@ enum GIFGenerator {
                 maximumDimension: maximumDimension,
                 requiresSmallerOutput: requiresSmallerOutput,
                 outputSuffix: outputSuffix,
-                cancellation: cancellation
+                deduplicateStatic: deduplicateStatic,
+                cancellation: cancellation,
+                backend: backend,
+                onProgress: onProgress
             )
         }.value
     }
@@ -139,7 +150,10 @@ enum GIFGenerator {
         maximumDimension: Int,
         requiresSmallerOutput: Bool,
         outputSuffix: String,
-        cancellation: VideoTranscoderCancellation?
+        deduplicateStatic: Bool,
+        cancellation: VideoTranscoderCancellation?,
+        backend: ImageCodecBackend,
+        onProgress: (@Sendable (Double) -> Void)?
     ) throws -> URL {
         let fileManager = FileManager.default
         let directory = outputDirectory ?? inputURL.deletingLastPathComponent()
@@ -152,17 +166,6 @@ enum GIFGenerator {
             1.0 / (nominalFrameRate.isFinite && nominalFrameRate > 0 ? nominalFrameRate : Double(framesPerSecond))
         )
         let expectedFrameCount = max(1, Int(ceil(durationSeconds / frameInterval)))
-        guard let destination = CGImageDestinationCreateWithURL(
-            temporaryURL as CFURL,
-            UTType.gif.identifier as CFString,
-            expectedFrameCount,
-            nil
-        ) else { throw GIFGenerationError.exportFailed }
-
-        let globalProperties: [CFString: Any] = [
-            kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]
-        ]
-        CGImageDestinationSetProperties(destination, globalProperties as CFDictionary)
 
         let reader: AVAssetReader
         do {
@@ -192,22 +195,11 @@ enum GIFGenerator {
 
         let context = CIContext(options: [.useSoftwareRenderer: false])
         var nextFrameTime = 0.0
-        var frameCount = 0
+        var extractedFrames: [(image: CGImage, delay: Double)] = []
+        extractedFrames.reserveCapacity(expectedFrameCount)
         var pendingFrame: (image: CGImage, time: Double)?
         let t = source.preferredTransform
         let ciTransform = CGAffineTransform(a: t.a, b: -t.b, c: -t.c, d: t.d, tx: 0, ty: 0)
-
-        func emit(_ image: CGImage, delay: Double) {
-            let clampedDelay = max(0.02, delay)
-            let frameProperties: [CFString: Any] = [
-                kCGImagePropertyGIFDictionary: [
-                    kCGImagePropertyGIFDelayTime: clampedDelay,
-                    kCGImagePropertyGIFUnclampedDelayTime: clampedDelay
-                ]
-            ]
-            CGImageDestinationAddImage(destination, image, frameProperties as CFDictionary)
-            frameCount += 1
-        }
 
         while let sampleBuffer = output.copyNextSampleBuffer() {
             if cancellation?.isCancelled == true { throw GIFGenerationError.cancelled }
@@ -232,22 +224,78 @@ enum GIFGenerator {
             }
             guard let cgImage else { continue }
             if let previous = pendingFrame {
-                emit(previous.image, delay: max(frameInterval, clampedTime - previous.time))
+                extractedFrames.append((previous.image, max(0.02, max(frameInterval, clampedTime - previous.time))))
+                onProgress?(min(0.55, Double(extractedFrames.count) / Double(expectedFrameCount) * 0.55))
             }
             pendingFrame = (cgImage, clampedTime)
             nextFrameTime = max(nextFrameTime + frameInterval, clampedTime + frameInterval)
-            if frameCount + 1 >= expectedFrameCount { break }
+            if extractedFrames.count + 1 >= expectedFrameCount { break }
         }
         if let last = pendingFrame {
-            emit(last.image, delay: max(frameInterval, durationSeconds - last.time))
+            extractedFrames.append((last.image, max(0.02, max(frameInterval, durationSeconds - last.time))))
         }
 
         if cancellation?.isCancelled == true || reader.status == .cancelled { throw GIFGenerationError.cancelled }
         if reader.status == .failed {
             throw GIFGenerationError.readerUnavailable(reader.error?.localizedDescription ?? "无法读取视频画面")
         }
-        guard frameCount > 0 else { throw GIFGenerationError.noFrames }
-        guard CGImageDestinationFinalize(destination) else { throw GIFGenerationError.exportFailed }
+        guard !extractedFrames.isEmpty else { throw GIFGenerationError.noFrames }
+        onProgress?(0.55)
+
+        var wroteNativeGIF = false
+        if backend.supportsGIFEncoding {
+            let targetWidth = extractedFrames[0].image.width
+            let targetHeight = extractedFrames[0].image.height
+            var gifInputs: [GIFFrameInput] = []
+            gifInputs.reserveCapacity(extractedFrames.count)
+            var decodingFailed = false
+
+            for (idx, frame) in extractedFrames.enumerated() {
+                if cancellation?.isCancelled == true { throw GIFGenerationError.cancelled }
+                guard frame.image.width == targetWidth,
+                      frame.image.height == targetHeight,
+                      let decoded = PNGQuantizer.decodeUnpremultipliedRGBA8(cgImage: frame.image),
+                      decoded.width == targetWidth,
+                      decoded.height == targetHeight else {
+                    decodingFailed = true
+                    break
+                }
+                let delayCS = UInt16(min(65_535, max(2, Int((frame.delay * 100.0).rounded()))))
+                gifInputs.append(GIFFrameInput(rgba: decoded.rgba, delayCentiseconds: delayCS))
+                onProgress?(0.55 + Double(idx + 1) / Double(extractedFrames.count) * 0.15)
+            }
+
+            if !decodingFailed, !gifInputs.isEmpty {
+                // Release CGImages before Rust palette quantization to minimize peak memory.
+                let fallbackCopy = extractedFrames
+                extractedFrames.removeAll(keepingCapacity: false)
+                onProgress?(0.72)
+                if let gifData = backend.encodeGIF(
+                    frames: gifInputs,
+                    width: targetWidth,
+                    height: targetHeight,
+                    maxColors: 255,
+                    quality: 85,
+                    dithering: 0.75,
+                    deduplicateStatic: deduplicateStatic
+                ) {
+                    try gifData.write(to: temporaryURL, options: .atomic)
+                    wroteNativeGIF = true
+                    onProgress?(0.96)
+                } else {
+                    extractedFrames = fallbackCopy
+                }
+            }
+        }
+
+        if !wroteNativeGIF {
+            try writeGIFWithImageIO(
+                frames: extractedFrames,
+                to: temporaryURL,
+                cancellation: cancellation,
+                onProgress: onProgress
+            )
+        }
 
         let sourceSize = try fileManager.attributesOfItem(atPath: inputURL.path)[.size] as? NSNumber
         let resultSize = try fileManager.attributesOfItem(atPath: temporaryURL.path)[.size] as? NSNumber
@@ -258,7 +306,43 @@ enum GIFGenerator {
 
         if cancellation?.isCancelled == true { throw GIFGenerationError.cancelled }
         let stem = inputURL.deletingPathExtension().lastPathComponent
-        return try SidecarOutput.publish(temporaryURL, stem: stem, tag: "-" + outputSuffix, extension: "gif")
+        let outputURL = try SidecarOutput.publish(temporaryURL, stem: stem, tag: "-" + outputSuffix, extension: "gif")
+        onProgress?(1.0)
+        return outputURL
+    }
+
+    private static func writeGIFWithImageIO(
+        frames: [(image: CGImage, delay: Double)],
+        to temporaryURL: URL,
+        cancellation: VideoTranscoderCancellation?,
+        onProgress: (@Sendable (Double) -> Void)?
+    ) throws {
+        guard let destination = CGImageDestinationCreateWithURL(
+            temporaryURL as CFURL,
+            UTType.gif.identifier as CFString,
+            frames.count,
+            nil
+        ) else { throw GIFGenerationError.exportFailed }
+
+        let globalProperties: [CFString: Any] = [
+            kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]
+        ]
+        CGImageDestinationSetProperties(destination, globalProperties as CFDictionary)
+
+        for (index, frame) in frames.enumerated() {
+            if cancellation?.isCancelled == true { throw GIFGenerationError.cancelled }
+            let clampedDelay = max(0.02, frame.delay)
+            let frameProperties: [CFString: Any] = [
+                kCGImagePropertyGIFDictionary: [
+                    kCGImagePropertyGIFDelayTime: clampedDelay,
+                    kCGImagePropertyGIFUnclampedDelayTime: clampedDelay
+                ]
+            ]
+            CGImageDestinationAddImage(destination, frame.image, frameProperties as CFDictionary)
+            onProgress?(0.55 + Double(index + 1) / Double(frames.count) * 0.40)
+        }
+
+        guard CGImageDestinationFinalize(destination) else { throw GIFGenerationError.exportFailed }
     }
 
     private static let maximumDimensionLimit = 1280.0

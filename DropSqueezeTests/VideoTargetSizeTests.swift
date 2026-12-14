@@ -776,7 +776,7 @@ final class VideoTargetSizeTests: XCTestCase {
         XCTAssertEqual(outputDetails.audioTrackCount, 0)
         let temporaryFiles = try FileManager.default.contentsOfDirectory(atPath: directory.path)
             .filter { $0.hasPrefix(".dropsqueeze-") }
-        XCTAssertTrue(temporaryFiles.isEmpty, "Failed and successful attempts must clean up temporary exports.")
+        XCTAssertEqual(temporaryFiles, [], "Failed and successful attempts must clean up temporary exports.")
     }
 
     private func makeNoisePNG(width: Int, height: Int) throws -> Data {
@@ -1778,6 +1778,223 @@ final class VideoTargetSizeTests: XCTestCase {
             requiresSmallerOutput: false,
             outputDirectory: directory
         )
+    }
+
+    func testScreenRecordingStaticFrameDeduplicationShrinksOutput() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DropSqueeze-screen-dedup-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let inputURL = directory.appendingPathComponent("Screen Recording 2026-12-14.mov")
+        try makeScreenRecordingTestVideo(at: inputURL, width: 1280, height: 720, frameCount: 120)
+        let originalBytes = try Self.fileSize(at: inputURL)
+
+        let outputURL = try await VideoTranscoder.transcodeToSmallerMP4(
+            inputURL,
+            preset: .standard720p,
+            codec: .h264,
+            bitrateTarget: .automatic,
+            maximumFrameRate: .original,
+            includesAudio: false,
+            outputDirectory: directory
+        )
+
+        let resultBytes = try Self.fileSize(at: outputURL)
+        XCTAssertLessThan(resultBytes, originalBytes / 2, "Screen recording static deduplication + long GOP should shrink output substantially.")
+        let outputAsset = AVURLAsset(url: outputURL)
+        let outputDuration = try await outputAsset.load(.duration).seconds
+        XCTAssertEqual(outputDuration, 4.0, accuracy: 0.25)
+    }
+
+    func testPerceptualSamplerSelectsValidQualityAndCleansUpTempFiles() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DropSqueeze-sampler-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let inputURL = directory.appendingPathComponent("sampler-input.mp4")
+        try makeTestVideo(at: inputURL, width: 640, height: 360, frameCount: 270) // 9 seconds @ 30fps
+        let originalBytes = try Self.fileSize(at: inputURL)
+
+        let outputURL = try await VideoTranscoder.transcodeToSmallerMP4(
+            inputURL,
+            preset: .standard720p,
+            codec: .h264,
+            bitrateTarget: .automatic,
+            maximumFrameRate: .original,
+            includesAudio: false,
+            outputDirectory: directory
+        )
+
+        let resultBytes = try Self.fileSize(at: outputURL)
+        XCTAssertGreaterThan(resultBytes, 0)
+        XCTAssertLessThan(resultBytes, originalBytes)
+        let outputAsset = AVURLAsset(url: outputURL)
+        let outputDuration = try await outputAsset.load(.duration).seconds
+        XCTAssertEqual(outputDuration, 9.0, accuracy: 0.25)
+
+        let tempFiles = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+            .filter { $0.hasPrefix(".dropsqueeze-") }
+        XCTAssertEqual(tempFiles, [], "Sampler and pipeline must clean up all temporary files.")
+    }
+
+    func testHardwarePipelineHandlesHEVCCustomSizeCapWithoutBlurryFallback() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DropSqueeze-hevc-cap-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let inputURL = directory.appendingPathComponent("hevc-cap-input.mp4")
+        try makeTestVideo(at: inputURL, width: 1280, height: 720, frameCount: 120)
+        let originalBytes = try Self.fileSize(at: inputURL)
+
+        let outputURL = try await VideoTranscoder.transcodeToSmallerMP4(
+            inputURL,
+            preset: .high1080p,
+            codec: .hevc,
+            bitrateTarget: .automatic,
+            maximumFrameRate: .fps30,
+            includesAudio: false,
+            maximumSizeMB: 1,
+            outputDirectory: directory
+        )
+
+        let resultBytes = try Self.fileSize(at: outputURL)
+        XCTAssertLessThan(resultBytes, 1_000_000)
+        XCTAssertLessThan(resultBytes, originalBytes)
+
+        let optionalDetails = await MediaTechnicalDetails.read(from: outputURL, kind: .videoFile)
+        let details = try XCTUnwrap(optionalDetails)
+        XCTAssertEqual(details.videoCodec, "HEVC")
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(details.width), 960)
+    }
+
+    func testNativeGIFEncoderProducesMuchSmallerGIFThanImageIOForScreenRecording() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DropSqueeze-gif-rust-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let inputURL = directory.appendingPathComponent("screen-gif-src.mov")
+        try makeScreenRecordingTestVideo(at: inputURL, width: 640, height: 360, frameCount: 60)
+
+        let nativeGIFURL = try await GIFGenerator.generateGIF(
+            from: inputURL,
+            framesPerSecond: 15,
+            maximumDimension: 640,
+            outputSuffix: "native",
+            deduplicateStatic: false,
+            outputDirectory: directory,
+            backend: ImageCodecBackends.native
+        )
+        let imageIOGIFURL = try await GIFGenerator.generateGIF(
+            from: inputURL,
+            framesPerSecond: 15,
+            maximumDimension: 640,
+            outputSuffix: "imageio",
+            deduplicateStatic: false,
+            outputDirectory: directory,
+            backend: ImageCodecBackends.pureSwift
+        )
+
+        let nativeBytes = try Self.fileSize(at: nativeGIFURL)
+        let imageIOBytes = try Self.fileSize(at: imageIOGIFURL)
+        XCTAssertGreaterThan(nativeBytes, 0)
+        XCTAssertLessThan(
+            Double(nativeBytes),
+            Double(imageIOBytes) * 0.60,
+            "Native Rust cross-frame + diff-cropped GIF (\(nativeBytes) B) should be at least 40% smaller than ImageIO (\(imageIOBytes) B)."
+        )
+
+        let imageSource = try XCTUnwrap(CGImageSourceCreateWithURL(nativeGIFURL as CFURL, nil))
+        XCTAssertEqual(CGImageSourceGetCount(imageSource), 30)
+        let properties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any])
+        XCTAssertEqual(properties[kCGImagePropertyPixelWidth] as? Int, 640)
+        XCTAssertEqual(properties[kCGImagePropertyPixelHeight] as? Int, 360)
+    }
+
+    private func makeScreenRecordingTestVideo(at url: URL, width: Int, height: Int, frameCount: Int) throws {
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let input = AVAssetWriterInput(
+            mediaType: .video,
+            outputSettings: [
+                AVVideoCodecKey: AVVideoCodecType.h264,
+                AVVideoWidthKey: width,
+                AVVideoHeightKey: height,
+                AVVideoCompressionPropertiesKey: [
+                    AVVideoAverageBitRateKey: 8_000_000,
+                    AVVideoMaxKeyFrameIntervalKey: 30
+                ]
+            ]
+        )
+        input.expectsMediaDataInRealTime = false
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: input,
+            sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: width,
+                kCVPixelBufferHeightKey as String: height
+            ]
+        )
+        guard writer.canAdd(input) else { throw VideoFixtureError.cannotCreateInput }
+        writer.add(input)
+        guard writer.startWriting() else { throw writer.error ?? VideoFixtureError.cannotStartWriting }
+        writer.startSession(atSourceTime: .zero)
+
+        for frame in 0..<frameCount {
+            while !input.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.002) }
+            var pixelBuffer: CVPixelBuffer?
+            let createStatus = CVPixelBufferCreate(
+                kCFAllocatorDefault,
+                width,
+                height,
+                kCVPixelFormatType_32BGRA,
+                [kCVPixelBufferCGImageCompatibilityKey: true, kCVPixelBufferCGBitmapContextCompatibilityKey: true] as CFDictionary,
+                &pixelBuffer
+            )
+            guard createStatus == kCVReturnSuccess, let pixelBuffer else { throw VideoFixtureError.cannotCreatePixelBuffer }
+            CVPixelBufferLockBaseAddress(pixelBuffer, [])
+            if let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) {
+                let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+                let bytes = baseAddress.assumingMemoryBound(to: UInt8.self)
+                // Hold the screen completely static for 20-frame bursts, then move a small UI box.
+                let burst = frame / 20
+                let boxX = 80 + (burst * 90) % max(120, width - 200)
+                let boxY = 80 + (burst * 50) % max(120, height - 200)
+                for y in 0..<height {
+                    let rowOffset = y * bytesPerRow
+                    let inBoxY = y >= boxY && y < boxY + 80
+                    for x in 0..<width {
+                        let pixel = rowOffset + x * 4
+                        if inBoxY && x >= boxX && x < boxX + 120 {
+                            bytes[pixel] = 240
+                            bytes[pixel + 1] = 120
+                            bytes[pixel + 2] = 40
+                            bytes[pixel + 3] = 255
+                        } else {
+                            // Subtle UI grid background.
+                            let bg: UInt8 = ((x % 64 == 0) || (y % 64 == 0)) ? 225 : 246
+                            bytes[pixel] = bg
+                            bytes[pixel + 1] = bg
+                            bytes[pixel + 2] = bg
+                            bytes[pixel + 3] = 255
+                        }
+                    }
+                }
+            }
+            CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
+            let presentationTime = CMTime(value: Int64(frame), timescale: 30)
+            guard adaptor.append(pixelBuffer, withPresentationTime: presentationTime) else {
+                throw writer.error ?? VideoFixtureError.cannotAppendFrame
+            }
+        }
+
+        input.markAsFinished()
+        let finished = expectation(description: "screen recording fixture finishes")
+        writer.finishWriting { finished.fulfill() }
+        wait(for: [finished], timeout: 30)
+        guard writer.status == .completed else { throw writer.error ?? VideoFixtureError.cannotFinishWriting }
     }
 }
 
