@@ -209,12 +209,14 @@ struct StackedThumbnailsView: View {
 
 struct NativeFileDragOverlay: NSViewRepresentable {
     let urls: [URL]
+    var onClick: (() -> Void)? = nil
     var onDragBegan: (() -> Void)? = nil
     var onDragEnded: ((NSDragOperation) -> Void)? = nil
 
     func makeNSView(context: Context) -> FileDragOverlayNSView {
         let view = FileDragOverlayNSView()
         view.urls = urls
+        view.onClick = onClick
         view.onDragBegan = onDragBegan
         view.onDragEnded = onDragEnded
         return view
@@ -222,6 +224,7 @@ struct NativeFileDragOverlay: NSViewRepresentable {
 
     func updateNSView(_ nsView: FileDragOverlayNSView, context: Context) {
         nsView.urls = urls
+        nsView.onClick = onClick
         nsView.onDragBegan = onDragBegan
         nsView.onDragEnded = onDragEnded
     }
@@ -231,6 +234,13 @@ final class FileDragOverlayNSView: NSView, NSDraggingSource {
     var urls: [URL] = [] {
         didSet {
             window?.invalidateCursorRects(for: self)
+        }
+    }
+    var onClick: (() -> Void)? {
+        didSet {
+            if (oldValue == nil) != (onClick == nil) {
+                window?.invalidateCursorRects(for: self)
+            }
         }
     }
     var onDragBegan: (() -> Void)?
@@ -259,9 +269,15 @@ final class FileDragOverlayNSView: NSView, NSDraggingSource {
 
     override var mouseDownCanMoveWindow: Bool { false }
 
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        true
+    }
+
     override func resetCursorRects() {
         discardCursorRects()
-        if !urls.isEmpty {
+        if onClick != nil {
+            addCursorRect(bounds, cursor: .pointingHand)
+        } else if !urls.isEmpty {
             addCursorRect(bounds, cursor: .openHand)
         }
     }
@@ -324,9 +340,20 @@ final class FileDragOverlayNSView: NSView, NSDraggingSource {
     }
 
     override func mouseUp(with event: NSEvent) {
+        let startPoint = mouseDownPoint
+        let wasDrag = didInitiateDrag
         mouseDownEvent = nil
         mouseDownPoint = nil
         didInitiateDrag = false
+
+        if !wasDrag, let startPoint, let onClick {
+            let upPoint = convert(event.locationInWindow, from: nil)
+            let distance = hypot(upPoint.x - startPoint.x, upPoint.y - startPoint.y)
+            if bounds.contains(upPoint) && distance < 6 && event.clickCount == 1 {
+                onClick()
+                return
+            }
+        }
         super.mouseUp(with: event)
     }
 

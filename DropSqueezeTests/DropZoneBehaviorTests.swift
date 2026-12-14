@@ -795,4 +795,138 @@ final class DropZoneBehaviorTests: XCTestCase {
         settings.setVideoIncludesAudio(true)
         XCTAssertNil(settings.activeScenario)
     }
+
+    @MainActor
+    func testRevealTargetSelectsFilesOrOpensCommonProcessedFolder() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("DropSqueezeRevealTarget-\(UUID().uuidString)", isDirectory: true)
+        let album = root.appendingPathComponent("Album", isDirectory: true)
+        let compressedSub1 = album.appendingPathComponent("Compressed/sub1", isDirectory: true)
+        let compressedSub2 = album.appendingPathComponent("Compressed/sub2", isDirectory: true)
+        let inPlaceSub1 = album.appendingPathComponent("sub1", isDirectory: true)
+        let inPlaceSub2 = album.appendingPathComponent("sub2", isDirectory: true)
+        let dirA = root.appendingPathComponent("DirA", isDirectory: true)
+        let dirB = root.appendingPathComponent("DirB", isDirectory: true)
+
+        for dir in [compressedSub1, compressedSub2, inPlaceSub1, inPlaceSub2, dirA, dirB] {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        defer { try? fm.removeItem(at: root) }
+
+        let singleFile = dirA.appendingPathComponent("single.png")
+        let sameDirA = dirA.appendingPathComponent("a.png")
+        let sameDirB = dirA.appendingPathComponent("b.png")
+        let compFile1 = compressedSub1.appendingPathComponent("a.png")
+        let compFile2 = compressedSub2.appendingPathComponent("b.png")
+        let inPlaceFile1 = inPlaceSub1.appendingPathComponent("a.png")
+        let inPlaceFile2 = inPlaceSub2.appendingPathComponent("b.png")
+        let dirBFile = dirB.appendingPathComponent("b.png")
+
+        for file in [singleFile, sameDirA, sameDirB, compFile1, compFile2, inPlaceFile1, inPlaceFile2, dirBFile] {
+            try Data("x".utf8).write(to: file)
+        }
+
+        // 1. Single file -> selectFiles
+        XCTAssertEqual(
+            AppModel.revealTarget(for: [singleFile], scopedDirectories: [], outputFolderURL: nil, stagingDirectory: nil),
+            .selectFiles([singleFile.standardizedFileURL])
+        )
+
+        // 2. Multiple files in same parent directory -> selectFiles
+        XCTAssertEqual(
+            AppModel.revealTarget(for: [sameDirA, sameDirB], scopedDirectories: [], outputFolderURL: nil, stagingDirectory: nil),
+            .selectFiles([sameDirA.standardizedFileURL, sameDirB.standardizedFileURL])
+        )
+
+        // 3. Multiple files in nested subdirectories of a dropped folder (Compressed/) -> openDirectory(Album/Compressed)
+        XCTAssertEqual(
+            AppModel.revealTarget(
+                for: [compFile1, compFile2],
+                scopedDirectories: [album],
+                outputFolderURL: nil,
+                stagingDirectory: nil
+            ),
+            .openDirectory(album.appendingPathComponent("Compressed", isDirectory: true).standardizedFileURL)
+        )
+
+        // 4. Multiple files replaced in-place across nested subdirectories -> openDirectory(Album)
+        XCTAssertEqual(
+            AppModel.revealTarget(
+                for: [inPlaceFile1, inPlaceFile2],
+                scopedDirectories: [album],
+                outputFolderURL: nil,
+                stagingDirectory: nil
+            ),
+            .openDirectory(album.standardizedFileURL)
+        )
+
+        // 5. Multiple files in unrelated directories with no shared scoped/output/staging root -> selectFiles
+        XCTAssertEqual(
+            AppModel.revealTarget(
+                for: [sameDirA, dirBFile],
+                scopedDirectories: [],
+                outputFolderURL: nil,
+                stagingDirectory: nil
+            ),
+            .selectFiles([sameDirA.standardizedFileURL, dirBFile.standardizedFileURL])
+        )
+    }
+
+    @MainActor
+    func testFileDragOverlayClickVsDragHandling() throws {
+        let view = FileDragOverlayNSView(frame: NSRect(x: 0, y: 0, width: 200, height: 48))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 48),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = view
+        view.urls = [URL(fileURLWithPath: "/tmp/nonexistent-test.png")]
+
+        var clickCount = 0
+        view.onClick = { clickCount += 1 }
+        XCTAssertTrue(view.acceptsFirstMouse(for: nil))
+
+        let insideDown = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: NSPoint(x: 50, y: 24),
+            modifierFlags: [],
+            timestamp: 1.0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 1,
+            clickCount: 1,
+            pressure: 1.0
+        ))
+        let insideUp = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseUp,
+            location: NSPoint(x: 52, y: 25),
+            modifierFlags: [],
+            timestamp: 1.05,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 2,
+            clickCount: 1,
+            pressure: 0.0
+        ))
+        view.mouseDown(with: insideDown)
+        view.mouseUp(with: insideUp)
+        XCTAssertEqual(clickCount, 1)
+
+        let outsideUp = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseUp,
+            location: NSPoint(x: 260, y: 24),
+            modifierFlags: [],
+            timestamp: 2.05,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 4,
+            clickCount: 1,
+            pressure: 0.0
+        ))
+        view.mouseDown(with: insideDown)
+        view.mouseUp(with: outsideUp)
+        XCTAssertEqual(clickCount, 1)
+    }
 }

@@ -1767,6 +1767,67 @@ final class AppModel: ObservableObject {
         return true
     }
 
+    enum RevealTarget: Equatable {
+        case selectFiles([URL])
+        case openDirectory(URL)
+    }
+
+    static func revealTarget(
+        for urls: [URL],
+        scopedDirectories: [URL],
+        outputFolderURL: URL?,
+        stagingDirectory: URL?
+    ) -> RevealTarget? {
+        let normalizedURLs = urls.map(\.standardizedFileURL)
+        guard !normalizedURLs.isEmpty else { return nil }
+        if normalizedURLs.count == 1 {
+            return .selectFiles(normalizedURLs)
+        }
+
+        let uniqueParents = Set(normalizedURLs.map { $0.deletingLastPathComponent() })
+        if uniqueParents.count == 1 {
+            return .selectFiles(normalizedURLs)
+        }
+
+        let parentComponents = uniqueParents.map(\.pathComponents)
+        if let firstComponents = parentComponents.first {
+            var commonCount = firstComponents.count
+            for components in parentComponents.dropFirst() {
+                commonCount = min(commonCount, components.count)
+                var idx = 0
+                while idx < commonCount && firstComponents[idx] == components[idx] {
+                    idx += 1
+                }
+                commonCount = idx
+            }
+
+            if commonCount > 1 {
+                let commonPath = NSString.path(withComponents: Array(firstComponents.prefix(commonCount)))
+                let commonDir = URL(fileURLWithPath: commonPath, isDirectory: true).standardizedFileURL
+                if commonDir.path != "/", FileManager.default.fileExists(atPath: commonDir.path) {
+                    func isSameOrDescendant(_ dir: URL, of root: URL) -> Bool {
+                        let dirComponents = dir.standardizedFileURL.pathComponents
+                        let rootComponents = root.standardizedFileURL.pathComponents
+                        guard dirComponents.count >= rootComponents.count else { return false }
+                        return Array(dirComponents.prefix(rootComponents.count)) == rootComponents
+                    }
+
+                    let uniqueScopedDirs = Set(scopedDirectories.map(\.standardizedFileURL))
+                    let matchesScopedRoot = uniqueScopedDirs.count == 1
+                        && uniqueScopedDirs.first.map { isSameOrDescendant(commonDir, of: $0) } == true
+                    let matchesOutputFolder = outputFolderURL.map { isSameOrDescendant(commonDir, of: $0) } == true
+                    let matchesStaging = stagingDirectory.map { isSameOrDescendant(commonDir, of: $0) } == true
+
+                    if matchesScopedRoot || matchesOutputFolder || matchesStaging {
+                        return .openDirectory(commonDir)
+                    }
+                }
+            }
+        }
+
+        return .selectFiles(normalizedURLs)
+    }
+
     func revealOutputFiles(_ items: [HistoryItem]) {
         let urls = items.compactMap { item -> URL? in
             guard let url = item.resolvedOutputURL else { return nil }
@@ -1778,7 +1839,32 @@ final class AppModel: ObservableObject {
             statusMessage = "压缩结果已移动或删除"
             return
         }
-        NSWorkspace.shared.activateFileViewerSelecting(urls)
+
+        let scopedDirs = items.compactMap { item -> URL? in
+            guard let scopeURL = dropShelfSourceAccess[item.id]?.securityScopeURL else { return nil }
+            let started = scopeURL.startAccessingSecurityScopedResource()
+            defer { if started { scopeURL.stopAccessingSecurityScopedResource() } }
+            let isDir = (try? scopeURL.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+            return isDir ? scopeURL : nil
+        }
+
+        guard let target = Self.revealTarget(
+            for: urls,
+            scopedDirectories: scopedDirs,
+            outputFolderURL: outputFolderURL,
+            stagingDirectory: dropShelfStagingDirectory
+        ) else {
+            return
+        }
+
+        switch target {
+        case .selectFiles(let fileURLs):
+            NSWorkspace.shared.activateFileViewerSelecting(fileURLs)
+        case .openDirectory(let dirURL):
+            let started = dirURL.startAccessingSecurityScopedResource()
+            defer { if started { dirURL.stopAccessingSecurityScopedResource() } }
+            NSWorkspace.shared.open(dirURL)
+        }
     }
 
     func canQuickAdjust(_ item: HistoryItem) -> Bool {

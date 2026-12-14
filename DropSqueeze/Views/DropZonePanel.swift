@@ -1581,6 +1581,8 @@ struct DropZoneView: View {
     @State private var isDropWellHovered = false
     @State private var copiedShelfNotice = false
     @State private var isCardHovered = false
+    @State private var isBatchCardHovered = false
+    @State private var hoveredBatchItemID: UUID?
 
     init(
         model: AppModel,
@@ -2440,13 +2442,15 @@ struct DropZoneView: View {
                             .lineLimit(1)
                             .truncationMode(.middle)
 
-                        HStack(spacing: 5) {
+                        HStack(spacing: 4) {
                             Text("\(model.formattedSize(item.originalBytes)) → \(model.formattedSize(item.resultBytes))")
                                 .font(.system(size: 10.5, weight: .medium, design: .rounded))
                                 .monospacedDigit()
                                 .contentTransition(.numericText())
                                 .foregroundStyle(DesignTokens.floatingSecondaryText)
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                                .layoutPriority(1)
 
                             if percent > 0 {
                                 Text("-\(percent)%")
@@ -2454,6 +2458,8 @@ struct DropZoneView: View {
                                     .monospacedDigit()
                                     .contentTransition(.numericText())
                                     .foregroundStyle(DesignTokens.emerald)
+                                    .lineLimit(1)
+                                    .fixedSize()
                                     .padding(.horizontal, 5)
                                     .padding(.vertical, 1)
                                     .background(DesignTokens.emerald.opacity(0.14), in: Capsule())
@@ -2467,6 +2473,10 @@ struct DropZoneView: View {
                 .overlay {
                     NativeFileDragOverlay(
                         urls: dragURLs,
+                        onClick: {
+                            guard !model.isRecompressingShelf else { return }
+                            model.revealOutputFiles([item])
+                        },
                         onDragBegan: {
                             onDragOutBegan?()
                         },
@@ -2475,7 +2485,7 @@ struct DropZoneView: View {
                         }
                     )
                 }
-                .help(L10n.tr("按住直接拖放"))
+                .help("\(L10n.tr("在 Finder 中显示")) · \(L10n.tr("按住直接拖放"))")
 
                 Button {
                     withAnimation(reduceMotion ? nil : DesignTokens.quickSpring) {
@@ -2628,14 +2638,17 @@ struct DropZoneView: View {
                         Text(L10n.tr("%d 个已压缩文件", count))
                             .font(.system(size: 11.5, weight: .semibold))
                             .lineLimit(1)
+                            .truncationMode(.tail)
 
-                        HStack(spacing: 5) {
+                        HStack(spacing: 4) {
                             Text("\(model.formattedSize(model.dropShelfTotalOriginalBytes)) → \(model.formattedSize(model.dropShelfTotalResultBytes))")
                                 .font(.system(size: 10, weight: .medium, design: .rounded))
                                 .monospacedDigit()
                                 .contentTransition(.numericText())
                                 .foregroundStyle(DesignTokens.floatingSecondaryText)
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                                .layoutPriority(1)
 
                             if percent > 0 {
                                 Text("-\(percent)%")
@@ -2643,6 +2656,8 @@ struct DropZoneView: View {
                                     .monospacedDigit()
                                     .contentTransition(.numericText())
                                     .foregroundStyle(DesignTokens.emerald)
+                                    .lineLimit(1)
+                                    .fixedSize()
                                     .padding(.horizontal, 5)
                                     .padding(.vertical, 1)
                                     .background(DesignTokens.emerald.opacity(0.14), in: Capsule())
@@ -2655,6 +2670,10 @@ struct DropZoneView: View {
                 .overlay {
                     NativeFileDragOverlay(
                         urls: validURLs,
+                        onClick: {
+                            guard !model.isRecompressingShelf else { return }
+                            model.revealOutputFiles(model.dropShelfItems)
+                        },
                         onDragBegan: {
                             onDragOutBegan?()
                         },
@@ -2663,6 +2682,7 @@ struct DropZoneView: View {
                         }
                     )
                 }
+                .help("\(L10n.tr("在 Finder 中显示")) · \(L10n.tr("按住直接拖放"))")
 
                 HStack(spacing: 5) {
                     Button {
@@ -2671,16 +2691,12 @@ struct DropZoneView: View {
                             model.clearDropShelf()
                         }
                     } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: "trash")
-                                .font(.system(size: 9, weight: .semibold))
-                            Text(L10n.tr("清除全部"))
-                                .lineLimit(1)
-                        }
+                        Image(systemName: "trash")
+                            .font(.system(size: 9.5, weight: .semibold))
                     }
-                    .buttonStyle(.softSurface(size: .mini, destructive: true))
-                    .fixedSize(horizontal: true, vertical: false)
+                    .buttonStyle(.iconCircle(size: 22, destructive: true))
                     .help(L10n.tr("清除全部结果"))
+                    .accessibilityLabel(L10n.tr("清除全部"))
 
                     Button {
                         withAnimation(reduceMotion ? nil : DesignTokens.quickSpring) {
@@ -2696,10 +2712,16 @@ struct DropZoneView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
-            .background(DesignTokens.cardElevatedFill, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .background(
+                isBatchCardHovered ? DesignTokens.cardHoverFill : DesignTokens.cardElevatedFill,
+                in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+            )
             .overlay(
                 RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .strokeBorder(DesignTokens.cardBorder, lineWidth: 0.75)
+                    .strokeBorder(
+                        isBatchCardHovered ? DesignTokens.cardHoverBorder : DesignTokens.cardBorder,
+                        lineWidth: 0.75
+                    )
             )
             .overlay {
                 if model.isRecompressingShelf {
@@ -2707,6 +2729,9 @@ struct DropZoneView: View {
                         .fill(.ultraThinMaterial.opacity(0.65))
                         .overlay(ProgressView().controlSize(.small))
                 }
+            }
+            .onHover { hovering in
+                isBatchCardHovered = hovering
             }
 
             if podState.isBatchExpanded {
@@ -2788,17 +2813,23 @@ struct DropZoneView: View {
                     .font(.system(size: 10, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
+                    .fixedSize()
                 if percent > 0 {
                     Text("-\(percent)%")
                         .font(.system(size: 9, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(DesignTokens.emerald)
+                        .fixedSize()
                 }
             }
             .contentShape(Rectangle())
             .overlay {
                 NativeFileDragOverlay(
                     urls: dragURLs,
+                    onClick: {
+                        guard !model.isRecompressingShelf else { return }
+                        model.revealOutputFiles([item])
+                    },
                     onDragBegan: {
                         onDragOutBegan?()
                     },
@@ -2807,6 +2838,7 @@ struct DropZoneView: View {
                     }
                 )
             }
+            .help("\(L10n.tr("在 Finder 中显示")) · \(L10n.tr("按住直接拖放"))")
 
             Button {
                 withAnimation(reduceMotion ? nil : DesignTokens.quickSpring) {
@@ -2822,11 +2854,20 @@ struct DropZoneView: View {
         }
         .padding(.horizontal, 7)
         .padding(.vertical, 4)
-        .background(DesignTokens.cardFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .background(
+            hoveredBatchItemID == item.id ? DesignTokens.cardHoverFill : DesignTokens.cardFill,
+            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+        )
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(DesignTokens.cardBorder, lineWidth: 0.5)
+                .strokeBorder(
+                    hoveredBatchItemID == item.id ? DesignTokens.cardHoverBorder : DesignTokens.cardBorder,
+                    lineWidth: 0.5
+                )
         )
+        .onHover { hovering in
+            hoveredBatchItemID = hovering ? item.id : (hoveredBatchItemID == item.id ? nil : hoveredBatchItemID)
+        }
     }
 
     // MARK: - Helpers
