@@ -580,6 +580,7 @@ struct AppBrandIcon: View {
             if let image = iconImage {
                 Image(nsImage: image)
                     .resizable()
+                    .interpolation(.high)
                     .aspectRatio(contentMode: .fit)
                     .frame(width: size, height: size)
                     .clipShape(RoundedRectangle(cornerRadius: squircleRadius, style: .continuous))

@@ -1792,7 +1792,8 @@ final class AppModel: ObservableObject {
                 maxPixelDimension: targetMaxDimension,
                 jpegQuality: jpegQuality,
                 stripMetadata: settings.stripImageMetadata,
-                maximumOutputSizeMB: nil
+                maximumOutputSizeMB: nil,
+                pngOptimizationMode: settings.pngOptimizationMode
             )
             if let compressed = try? await Task.detached(priority: .utility, operation: {
                 try ImageCompressor.compress(data: data, typeIdentifier: typeIdentifier, options: options)
@@ -1841,7 +1842,8 @@ final class AppModel: ObservableObject {
             maxPixelDimension: targetMaxDimension,
             jpegQuality: jpegQuality,
             stripMetadata: settings.stripImageMetadata,
-            maximumOutputSizeMB: nil
+            maximumOutputSizeMB: nil,
+            pngOptimizationMode: settings.pngOptimizationMode
         )
         guard let compressed = try? await Task.detached(priority: .utility, operation: {
             try ImageCompressor.compress(data: data, typeIdentifier: typeIdentifier, options: options)
@@ -1924,7 +1926,8 @@ final class AppModel: ObservableObject {
                     maxPixelDimension: options.maxPixelDimension ?? 1920,
                     jpegQuality: 0.65,
                     stripMetadata: true,
-                    maximumOutputSizeMB: options.maximumOutputSizeMB ?? 2.0
+                    maximumOutputSizeMB: options.maximumOutputSizeMB ?? 2.0,
+                    pngOptimizationMode: options.pngOptimizationMode
                 )
             }
             guard purchaseManager.isPro || (!options.resizeRetinaTo1x && !options.outputWebP) else { return }
@@ -2245,21 +2248,25 @@ final class AppModel: ObservableObject {
                         maxPixelDimension: profileOverride.imageResizePreset.maxPixelDimension,
                         jpegQuality: profileOverride.imageQuality,
                         stripMetadata: profileOverride.stripImageMetadata,
-                        maximumOutputSizeMB: maximumImageSizeMBOverride ?? profileOverride.imageMaximumSizeMB
+                        maximumOutputSizeMB: maximumImageSizeMBOverride ?? profileOverride.imageMaximumSizeMB,
+                        pngOptimizationMode: profileOverride.pngOptimizationMode ?? settings.pngOptimizationMode,
+                        autoSelectSmallestFormat: selectedImageOutputFormat == .autoSmallest,
+                        allowWebPInAutoSmallest: purchaseManager.isPro
                     )
                 } else {
                     var currentOptions = settings.fileImageOptions
-                    if let maximumImageSizeMBOverride {
-                        currentOptions = ImageCompressionOptions(
-                            resizeRetinaTo1x: currentOptions.resizeRetinaTo1x,
-                            outputWebP: currentOptions.outputWebP,
-                            outputTypeIdentifier: currentOptions.outputTypeIdentifier,
-                            maxPixelDimension: currentOptions.maxPixelDimension,
-                            jpegQuality: currentOptions.jpegQuality,
-                            stripMetadata: currentOptions.stripMetadata,
-                            maximumOutputSizeMB: maximumImageSizeMBOverride
-                        )
-                    }
+                    currentOptions = ImageCompressionOptions(
+                        resizeRetinaTo1x: currentOptions.resizeRetinaTo1x,
+                        outputWebP: currentOptions.outputWebP,
+                        outputTypeIdentifier: currentOptions.outputTypeIdentifier,
+                        maxPixelDimension: currentOptions.maxPixelDimension,
+                        jpegQuality: currentOptions.jpegQuality,
+                        stripMetadata: currentOptions.stripMetadata,
+                        maximumOutputSizeMB: maximumImageSizeMBOverride ?? currentOptions.maximumOutputSizeMB,
+                        pngOptimizationMode: currentOptions.pngOptimizationMode,
+                        autoSelectSmallestFormat: currentOptions.autoSelectSmallestFormat,
+                        allowWebPInAutoSmallest: purchaseManager.isPro
+                    )
                     options = currentOptions
                 }
                 guard !options.outputWebP || ImageCompressor.webPEncodingAvailable else {

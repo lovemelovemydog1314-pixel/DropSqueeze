@@ -31,9 +31,33 @@ struct DropSqueezeApp: App {
         MenuBarExtra {
             MenuBarView(model: coordinator.model)
         } label: {
-            Label("DropSqueeze", systemImage: "arrow.down.right.and.arrow.up.left")
+            MenuBarStatusLabel(model: coordinator.model)
         }
         .menuBarExtraStyle(.window)
+    }
+}
+
+private struct MenuBarStatusLabel: View {
+    @ObservedObject var model: AppModel
+
+    private var isBusy: Bool {
+        model.isProcessing || model.isManualQueueRunning
+    }
+
+    private var assetName: String {
+        isBusy ? "MenuBarIconActive" : "MenuBarIcon"
+    }
+
+    var body: some View {
+        Group {
+            if NSImage(named: assetName) != nil {
+                Image(assetName)
+                    .renderingMode(.template)
+            } else {
+                Image(systemName: "arrow.down.right.and.arrow.up.left")
+            }
+        }
+        .accessibilityLabel("DropSqueeze")
     }
 }
 
@@ -129,7 +153,7 @@ enum DropSqueezeCLI {
             print("""
             DropSqueeze CLI
             Usage:
-              DropSqueeze compress [--max-mb <MB>] [--webp] [--mute] [--keep-metadata] <file1> [file2 ...]
+              DropSqueeze compress [--max-mb <MB>] [--webp] [--lossless-png] [--mute] [--keep-metadata] <file1> [file2 ...]
               DropSqueeze --version | --help
             """)
             return command == "compress" ? 1 : 0
@@ -137,6 +161,7 @@ enum DropSqueezeCLI {
 
         var maxMB: Double?
         var useWebP = false
+        var losslessPNG = false
         var muteVideo = false
         var stripMetadata = true
         var files: [String] = []
@@ -151,6 +176,8 @@ enum DropSqueezeCLI {
                 }
             case "--webp":
                 useWebP = true
+            case "--lossless-png":
+                losslessPNG = true
             case "--mute":
                 muteVideo = true
             case "--keep-metadata":
@@ -192,7 +219,8 @@ enum DropSqueezeCLI {
                         maxPixelDimension: nil,
                         jpegQuality: 0.86,
                         stripMetadata: stripMetadata,
-                        maximumOutputSizeMB: maxMB
+                        maximumOutputSizeMB: maxMB,
+                        pngOptimizationMode: losslessPNG ? .lossless : .smartLossy
                     )
                     if let result = try ImageCompressor.compressFile(at: inputURL, options: options) {
                         let outExt = UTType(result.typeIdentifier)?.preferredFilenameExtension ?? ext

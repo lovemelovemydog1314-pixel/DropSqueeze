@@ -602,3 +602,10 @@
 "自由悬浮" = "Floating";
 "顶部刘海" = "Top Notch";
 "高保真" = "Hi-Fi";
+"PNG 压缩模式" = "PNG Compression";
+"智能压缩（推荐）" = "Smart Compression (Recommended)";
+"无损优化" = "Lossless Optimization";
+"自动选最小" = "Auto (Smallest)";
+"智能压缩采用感知调色板量化，可大幅缩减 PNG 体积并完整保留半透明；高画质与归档场景默认无损。" = "Smart compression uses perceptual palette quantization to dramatically shrink PNG size while preserving alpha transparency; High Quality and Archive presets stay lossless.";
+"开源许可" = "Open Source Licenses";
+"DropSqueeze 本地图像引擎完全离线运行，使用以下商业友好的宽松开源组件：" = "DropSqueeze's local image engine runs 100% offline using these permissive open-source libraries:";

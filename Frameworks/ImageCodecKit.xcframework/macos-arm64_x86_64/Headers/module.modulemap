@@ -1,0 +1,4 @@
+module ImageCodecKit {
+    header "ImageCodecKit.h"
+    export *
+}

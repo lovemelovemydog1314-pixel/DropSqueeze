@@ -11,6 +11,7 @@ struct SettingsView: View {
     @State private var videoMaximumSizeText = ""
     @State private var imageMaximumSizeText = ""
     @State private var recentlyAppliedScenario: CompressionScenario?
+    @State private var showingOpenSourceLicenses = false
     @FocusState private var isImageMaxSizeFocused: Bool
 
     private var sectionItems: [MatchedTabItem] {
@@ -55,6 +56,9 @@ struct SettingsView: View {
                 .padding(.bottom, 12)
                 .animation(DesignTokens.quickSpring, value: selectedSection)
             }
+        }
+        .sheet(isPresented: $showingOpenSourceLicenses) {
+            OpenSourceLicensesView()
         }
     }
 
@@ -175,6 +179,9 @@ struct SettingsView: View {
                     .font(.system(size: 10))
                     .foregroundStyle(.tertiary)
             }
+        }
+        .sheet(isPresented: $showingOpenSourceLicenses) {
+            OpenSourceLicensesView()
         }
     }
 
@@ -433,6 +440,19 @@ struct SettingsView: View {
                                 Text(L10n.tr(preset.title)).tag(preset)
                             }
                         }
+
+                        Picker(L10n.tr("PNG 压缩模式"), selection: Binding(
+                            get: { settings.pngOptimizationMode },
+                            set: { settings.setPNGOptimizationMode($0) }
+                        )) {
+                            ForEach(PNGOptimizationMode.allCases) { mode in
+                                Text(L10n.tr(mode.title)).tag(mode)
+                            }
+                        }
+
+                        Text(L10n.tr("智能压缩采用感知调色板量化，可大幅缩减 PNG 体积并完整保留半透明；高画质与归档场景默认无损。"))
+                            .font(.system(size: 10))
+                            .foregroundStyle(.tertiary)
 
                         HStack(spacing: 10) {
                             Text(L10n.tr("有损压缩画质"))
@@ -702,6 +722,9 @@ struct SettingsView: View {
 
                         HStack(spacing: 8) {
                             Button(L10n.tr("查看隐私声明")) { model.requestPrivacyPolicy() }
+                                .buttonStyle(.softSurface(size: .small))
+
+                            Button(L10n.tr("开源许可")) { showingOpenSourceLicenses = true }
                                 .buttonStyle(.softSurface(size: .small))
 
                             Spacer()
@@ -1083,5 +1106,91 @@ struct PrivacyPolicyView: View {
             RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .strokeBorder(DesignTokens.cardBorder, lineWidth: 0.75)
         )
+    }
+}
+
+struct OpenSourceLicensesView: View {
+    @Environment(\.dismiss) private var dismiss
+
+    private struct LicenseEntry: Identifiable {
+        let id = UUID()
+        let name: String
+        let license: String
+        let notice: String
+    }
+
+    private let entries: [LicenseEntry] = [
+        LicenseEntry(
+            name: "libimgquant",
+            license: "BSD-2-Clause",
+            notice: "Perceptual OKLab PNG palette quantization library. Copyright (c) libimgquant contributors. Licensed under the BSD 2-Clause License."
+        ),
+        LicenseEntry(
+            name: "oxipng",
+            license: "MIT",
+            notice: "Multithreaded lossless PNG optimizer. Copyright (c) Joshua Holmer and oxipng contributors. Licensed under the MIT License."
+        ),
+        LicenseEntry(
+            name: "MozJPEG (mozjpeg-sys)",
+            license: "BSD-3-Clause / IJG / Zlib",
+            notice: "Mozilla JPEG encoder based on libjpeg-turbo and Independent JPEG Group libjpeg. Licensed under the BSD 3-Clause, IJG, and zlib licenses."
+        ),
+        LicenseEntry(
+            name: "libwebp",
+            license: "BSD-3-Clause",
+            notice: "WebP image codec library. Copyright (c) Google Inc. Licensed under the BSD 3-Clause License."
+        ),
+        LicenseEntry(
+            name: "zlib",
+            license: "Zlib",
+            notice: "Compression library. Copyright (c) Jean-loup Gailly and Mark Adler. Licensed under the zlib License."
+        )
+    ]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(L10n.tr("开源许可"))
+                    .font(.system(size: 16, weight: .bold))
+                Spacer()
+                Button(L10n.tr("完成")) { dismiss() }
+                    .buttonStyle(.softSurface(prominent: true, size: .regular))
+                    .keyboardShortcut(.cancelAction)
+            }
+
+            Text(L10n.tr("DropSqueeze 本地图像引擎完全离线运行，使用以下商业友好的宽松开源组件："))
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(entries) { entry in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text(entry.name)
+                                    .font(.system(size: 12, weight: .bold))
+                                Spacer()
+                                Text(entry.license)
+                                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Text(entry.notice)
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                        .background(DesignTokens.cardFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(DesignTokens.cardBorder, lineWidth: 0.75)
+                        )
+                    }
+                }
+            }
+        }
+        .padding(18)
+        .frame(width: 460, height: 420)
     }
 }

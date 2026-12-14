@@ -585,3 +585,10 @@
 "自由悬浮" = "Flottant";
 "顶部刘海" = "Encoche / Haut";
 "高保真" = "Haute fidélité";
+"PNG 压缩模式" = "Compression PNG";
+"智能压缩（推荐）" = "Compression intelligente (Recommandée)";
+"无损优化" = "Optimisation sans perte";
+"自动选最小" = "Auto (Plus léger)";
+"智能压缩采用感知调色板量化，可大幅缩减 PNG 体积并完整保留半透明；高画质与归档场景默认无损。" = "La compression intelligente réduit fortement la taille PNG par quantification perceptuelle tout en préservant la transparence alpha ; Haute qualité et Archive restent sans perte.";
+"开源许可" = "Licences open source";
+"DropSqueeze 本地图像引擎完全离线运行，使用以下商业友好的宽松开源组件：" = "Le moteur d'image local de DropSqueeze fonctionne 100 % hors ligne grâce aux bibliothèques open source permissives suivantes :";

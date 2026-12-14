@@ -381,8 +381,23 @@ enum ImageResizePreset: String, CaseIterable, Identifiable, Codable, Sendable, E
     }
 }
 
+enum PNGOptimizationMode: String, CaseIterable, Identifiable, Codable, Sendable, Equatable {
+    case smartLossy
+    case lossless
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .smartLossy: return "智能压缩（推荐）"
+        case .lossless: return "无损优化"
+        }
+    }
+}
+
 enum ImageFileOutputFormat: String, CaseIterable, Identifiable, Codable, Sendable, Equatable {
     case original
+    case autoSmallest
     case jpeg
     case heic
     case png
@@ -393,6 +408,7 @@ enum ImageFileOutputFormat: String, CaseIterable, Identifiable, Codable, Sendabl
     var title: String {
         switch self {
         case .original: return "保持原格式"
+        case .autoSmallest: return "自动选最小"
         case .jpeg: return "JPEG"
         case .heic: return "HEIC"
         case .png: return "PNG"
@@ -402,7 +418,7 @@ enum ImageFileOutputFormat: String, CaseIterable, Identifiable, Codable, Sendabl
 
     var typeIdentifier: String? {
         switch self {
-        case .original: return nil
+        case .original, .autoSmallest: return nil
         case .jpeg: return UTType.jpeg.identifier
         case .heic: return UTType.heic.identifier
         case .png: return UTType.png.identifier
@@ -419,6 +435,33 @@ struct ImageCompressionOptions: Sendable {
     let jpegQuality: Double
     let stripMetadata: Bool
     let maximumOutputSizeMB: Double?
+    let pngOptimizationMode: PNGOptimizationMode
+    let autoSelectSmallestFormat: Bool
+    let allowWebPInAutoSmallest: Bool
+
+    init(
+        resizeRetinaTo1x: Bool,
+        outputWebP: Bool,
+        outputTypeIdentifier: String?,
+        maxPixelDimension: Int?,
+        jpegQuality: Double,
+        stripMetadata: Bool,
+        maximumOutputSizeMB: Double?,
+        pngOptimizationMode: PNGOptimizationMode = .smartLossy,
+        autoSelectSmallestFormat: Bool = false,
+        allowWebPInAutoSmallest: Bool = false
+    ) {
+        self.resizeRetinaTo1x = resizeRetinaTo1x
+        self.outputWebP = outputWebP
+        self.outputTypeIdentifier = outputTypeIdentifier
+        self.maxPixelDimension = maxPixelDimension
+        self.jpegQuality = jpegQuality
+        self.stripMetadata = stripMetadata
+        self.maximumOutputSizeMB = maximumOutputSizeMB
+        self.pngOptimizationMode = pngOptimizationMode
+        self.autoSelectSmallestFormat = autoSelectSmallestFormat
+        self.allowWebPInAutoSmallest = allowWebPInAutoSmallest
+    }
 
     static let standard = ImageCompressionOptions(
         resizeRetinaTo1x: false,
@@ -427,7 +470,10 @@ struct ImageCompressionOptions: Sendable {
         maxPixelDimension: nil,
         jpegQuality: 0.88,
         stripMetadata: false,
-        maximumOutputSizeMB: nil
+        maximumOutputSizeMB: nil,
+        pngOptimizationMode: .smartLossy,
+        autoSelectSmallestFormat: false,
+        allowWebPInAutoSmallest: false
     )
 }
 
@@ -497,6 +543,7 @@ enum CompressionScenario: String, CaseIterable, Codable, Identifiable, Sendable 
         var videoIncludesAudio = true
         var videoMaximumSizeMB: Int? = nil
         var imageMaximumSizeMB: Double? = nil
+        let pngOptimizationMode: PNGOptimizationMode
 
         switch self {
         case .balanced:
@@ -504,6 +551,7 @@ enum CompressionScenario: String, CaseIterable, Codable, Identifiable, Sendable 
             imageQuality = 0.84
             imageFileOutputFormat = .original
             stripImageMetadata = false
+            pngOptimizationMode = .smartLossy
             videoOutputPreset = .standard720p
             videoCodecPreference = .automatic
             videoBitrateTarget = .balanced
@@ -513,6 +561,7 @@ enum CompressionScenario: String, CaseIterable, Codable, Identifiable, Sendable 
             imageQuality = 0.76
             imageFileOutputFormat = .jpeg
             stripImageMetadata = true
+            pngOptimizationMode = .smartLossy
             videoOutputPreset = .compact10MB
             videoCodecPreference = .hevc
             videoBitrateTarget = .economy
@@ -523,6 +572,7 @@ enum CompressionScenario: String, CaseIterable, Codable, Identifiable, Sendable 
             imageQuality = 0.80
             imageFileOutputFormat = .jpeg
             stripImageMetadata = true
+            pngOptimizationMode = .smartLossy
             videoOutputPreset = .share25MB
             videoCodecPreference = .h264
             videoBitrateTarget = .economy
@@ -535,6 +585,7 @@ enum CompressionScenario: String, CaseIterable, Codable, Identifiable, Sendable 
             imageQuality = 0.92
             imageFileOutputFormat = .original
             stripImageMetadata = false
+            pngOptimizationMode = .lossless
             videoOutputPreset = .high1080p
             videoCodecPreference = .automatic
             videoBitrateTarget = .highQuality
@@ -544,6 +595,7 @@ enum CompressionScenario: String, CaseIterable, Codable, Identifiable, Sendable 
             imageQuality = 0.72
             imageFileOutputFormat = .jpeg
             stripImageMetadata = true
+            pngOptimizationMode = .smartLossy
             videoOutputPreset = .compact10MB
             videoCodecPreference = .h264
             videoBitrateTarget = .economy
@@ -554,6 +606,7 @@ enum CompressionScenario: String, CaseIterable, Codable, Identifiable, Sendable 
             imageQuality = 0.82
             imageFileOutputFormat = .webP
             stripImageMetadata = true
+            pngOptimizationMode = .smartLossy
             videoOutputPreset = .standard720p
             videoCodecPreference = .h264
             videoBitrateTarget = .balanced
@@ -563,6 +616,7 @@ enum CompressionScenario: String, CaseIterable, Codable, Identifiable, Sendable 
             imageQuality = 0.84
             imageFileOutputFormat = .original
             stripImageMetadata = false
+            pngOptimizationMode = .smartLossy
             videoOutputPreset = .standard720p
             videoCodecPreference = .h264
             videoBitrateTarget = .balanced
@@ -574,6 +628,7 @@ enum CompressionScenario: String, CaseIterable, Codable, Identifiable, Sendable 
             imageQuality = 0.96
             imageFileOutputFormat = .original
             stripImageMetadata = false
+            pngOptimizationMode = .lossless
             videoOutputPreset = .high1080p
             videoCodecPreference = .hevc
             videoBitrateTarget = .highQuality
@@ -591,7 +646,8 @@ enum CompressionScenario: String, CaseIterable, Codable, Identifiable, Sendable 
             videoFrameRate: videoFrameRate,
             videoIncludesAudio: videoIncludesAudio,
             videoMaximumSizeMB: videoMaximumSizeMB,
-            imageMaximumSizeMB: imageMaximumSizeMB
+            imageMaximumSizeMB: imageMaximumSizeMB,
+            pngOptimizationMode: pngOptimizationMode
         )
     }
 }
@@ -650,13 +706,14 @@ struct SavedCompressionProfile: Codable, Identifiable, Equatable {
     var videoMaximumSizeMB: Int?
     var retinaDownscaleEnabled: Bool?
     var gifConversionEnabled: Bool?
+    var pngOptimizationMode: PNGOptimizationMode?
 
     init(id: UUID = UUID(), name: String, imageResizePreset: ImageResizePreset, imageQuality: Double,
          imageFileOutputFormat: ImageFileOutputFormat, stripImageMetadata: Bool, videoOutputPreset: VideoOutputPreset,
          videoCodecPreference: VideoCodecPreference, videoBitrateTarget: VideoBitrateTarget,
          videoFrameRate: VideoFrameRate, videoIncludesAudio: Bool, videoMaximumSizeMB: Int? = nil,
          retinaDownscaleEnabled: Bool? = nil, gifConversionEnabled: Bool? = nil,
-         imageMaximumSizeMB: Double? = nil) {
+         imageMaximumSizeMB: Double? = nil, pngOptimizationMode: PNGOptimizationMode? = nil) {
         self.id = id
         self.name = name
         self.imageResizePreset = imageResizePreset
@@ -672,6 +729,7 @@ struct SavedCompressionProfile: Codable, Identifiable, Equatable {
         self.imageMaximumSizeMB = ImageOutputSizeLimit.bytes(for: imageMaximumSizeMB) == nil ? nil : imageMaximumSizeMB
         self.retinaDownscaleEnabled = retinaDownscaleEnabled
         self.gifConversionEnabled = gifConversionEnabled
+        self.pngOptimizationMode = pngOptimizationMode
     }
 
     var requiredProFeature: ProFeature? {
@@ -724,6 +782,7 @@ final class RulesSettings: ObservableObject {
     @Published private(set) var imageQuality: Double
     @Published private(set) var imageMaximumSizeMB: Double?
     @Published private(set) var stripImageMetadata: Bool
+    @Published private(set) var pngOptimizationMode: PNGOptimizationMode
     @Published private(set) var videoOutputPreset: VideoOutputPreset
     @Published private(set) var videoCodecPreference: VideoCodecPreference
     @Published private(set) var videoBitrateTarget: VideoBitrateTarget
@@ -763,6 +822,7 @@ final class RulesSettings: ObservableObject {
         let savedImageMaximumSizeMB = defaults.object(forKey: "imageMaximumSizeMB") as? Double
         imageMaximumSizeMB = ImageOutputSizeLimit.bytes(for: savedImageMaximumSizeMB) == nil ? nil : savedImageMaximumSizeMB
         stripImageMetadata = defaults.bool(forKey: "stripImageMetadata")
+        pngOptimizationMode = PNGOptimizationMode(rawValue: defaults.string(forKey: "pngOptimizationMode") ?? "") ?? .smartLossy
         videoOutputPreset = VideoOutputPreset(rawValue: defaults.string(forKey: "videoOutputPreset") ?? "") ?? .standard720p
         videoCodecPreference = VideoCodecPreference(rawValue: defaults.string(forKey: "videoCodecPreference") ?? "") ?? .automatic
         videoBitrateTarget = VideoBitrateTarget(rawValue: defaults.integer(forKey: "videoBitrateTarget")) ?? .automatic
@@ -802,7 +862,10 @@ final class RulesSettings: ObservableObject {
             maxPixelDimension: imageResizePreset.maxPixelDimension,
             jpegQuality: imageQuality,
             stripMetadata: stripImageMetadata,
-            maximumOutputSizeMB: imageMaximumSizeMB
+            maximumOutputSizeMB: imageMaximumSizeMB,
+            pngOptimizationMode: pngOptimizationMode,
+            autoSelectSmallestFormat: false,
+            allowWebPInAutoSmallest: false
         )
     }
 
@@ -814,7 +877,10 @@ final class RulesSettings: ObservableObject {
             maxPixelDimension: imageResizePreset.maxPixelDimension,
             jpegQuality: imageQuality,
             stripMetadata: stripImageMetadata,
-            maximumOutputSizeMB: imageMaximumSizeMB
+            maximumOutputSizeMB: imageMaximumSizeMB,
+            pngOptimizationMode: pngOptimizationMode,
+            autoSelectSmallestFormat: imageFileOutputFormat == .autoSmallest,
+            allowWebPInAutoSmallest: false
         )
     }
 
@@ -965,6 +1031,12 @@ final class RulesSettings: ObservableObject {
         clearActiveScenarioIfManualChange()
     }
 
+    func setPNGOptimizationMode(_ mode: PNGOptimizationMode) {
+        pngOptimizationMode = mode
+        defaults.set(mode.rawValue, forKey: "pngOptimizationMode")
+        clearActiveScenarioIfManualChange()
+    }
+
     func setNotificationsEnabled(_ enabled: Bool) {
         notificationsEnabled = enabled
         defaults.set(enabled, forKey: "notificationsEnabled")
@@ -1019,11 +1091,12 @@ final class RulesSettings: ObservableObject {
     }
 
     private func matchesProfile(_ profile: SavedCompressionProfile) -> Bool {
-        imageResizePreset == profile.imageResizePreset
+        return imageResizePreset == profile.imageResizePreset
             && abs(imageQuality - profile.imageQuality) < 0.001
             && imageMaximumSizeMB == profile.imageMaximumSizeMB
             && imageFileOutputFormat == profile.imageFileOutputFormat
             && stripImageMetadata == profile.stripImageMetadata
+            && pngOptimizationMode == (profile.pngOptimizationMode ?? .smartLossy)
             && videoOutputPreset == profile.videoOutputPreset
             && videoCodecPreference == profile.videoCodecPreference
             && videoBitrateTarget == profile.videoBitrateTarget
@@ -1063,7 +1136,8 @@ final class RulesSettings: ObservableObject {
             videoMaximumSizeMB: videoMaximumSizeMB,
             retinaDownscaleEnabled: retinaDownscaleEnabled,
             gifConversionEnabled: gifConversionEnabled,
-            imageMaximumSizeMB: imageMaximumSizeMB
+            imageMaximumSizeMB: imageMaximumSizeMB,
+            pngOptimizationMode: pngOptimizationMode
         )
         savedProfiles.append(profile)
         persistProfiles()
@@ -1079,6 +1153,7 @@ final class RulesSettings: ObservableObject {
         setImageMaximumSizeMB(profile.imageMaximumSizeMB)
         setImageFileOutputFormat(profile.imageFileOutputFormat)
         setStripImageMetadata(profile.stripImageMetadata)
+        setPNGOptimizationMode(profile.pngOptimizationMode ?? .smartLossy)
         setVideoOutputPreset(profile.videoOutputPreset)
         setVideoCodecPreference(profile.videoCodecPreference)
         setVideoBitrateTarget(profile.videoBitrateTarget)

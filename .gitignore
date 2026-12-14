@@ -13,3 +13,6 @@ build/
 *.dSYM/
 *.hmap
 *.ipa
+
+# Rust / Cargo build artifacts
+Native/ImageCodecKit/target/
