@@ -214,6 +214,43 @@ final class DropZoneBehaviorTests: XCTestCase {
     }
 
     @MainActor
+    func testManualQueueClearsCompletedJobsOnFinish() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("DropZoneQueueAutoHideTest-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let size = NSSize(width: 200, height: 200)
+        let image = NSImage(size: size)
+        image.lockFocus()
+        for idx in 0..<40 {
+            NSColor(hue: CGFloat(idx) / 40.0, saturation: 0.85, brightness: 0.9, alpha: 1.0).setFill()
+            NSRect(x: CGFloat(idx * 5), y: 0, width: 5, height: 200).fill()
+        }
+        image.unlockFocus()
+        let tiff = try XCTUnwrap(image.tiffRepresentation)
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(data: tiff))
+        let pngData = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        let sourceURL = tempDir.appendingPathComponent("gradient.png")
+        try pngData.write(to: sourceURL)
+
+        let model = AppModel()
+        model.settings.applyScenario(.balanced)
+        model.processDroppedURLs([sourceURL])
+
+        let deadline = Date().addingTimeInterval(8.0)
+        while (model.isManualQueueRunning || model.dropShelfItems.isEmpty) && Date() < deadline {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+
+        XCTAssertFalse(model.isManualQueueRunning)
+        XCTAssertTrue(model.queueJobs.isEmpty)
+        XCTAssertFalse(model.history.isEmpty)
+
+        model.clearDropShelf()
+        model.clearHistory()
+    }
+
+    @MainActor
     func testAppModelDropZonePresentedProviderPreventsFloatingPillOverlap() {
         let model = AppModel()
         model.setDropZoneVisible(false)

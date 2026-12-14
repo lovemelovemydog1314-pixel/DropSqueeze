@@ -1196,6 +1196,10 @@ final class AppModel: ObservableObject {
         updateQueueEstimate()
     }
 
+    func clearFinishedQueueJobs() {
+        queueJobs.removeAll { $0.state != .queued && $0.state != .processing }
+    }
+
     private func drainManualQueue() async {
         while true {
             guard !manualFileQueue.isEmpty else { break }
@@ -1270,6 +1274,7 @@ final class AppModel: ObservableObject {
         isManualQueuePaused = false
         estimatedQueueRemainingSeconds = nil
         if currentFileName == nil { currentProgress = nil }
+        queueJobs.removeAll { $0.state == .completed }
     }
 
     private func expandDroppedFiles(_ urls: [URL]) -> [DroppedMediaFile] {

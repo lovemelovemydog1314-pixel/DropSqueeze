@@ -573,6 +573,9 @@ struct MenuBarView: View {
 
                     Button(L10n.tr("停止")) { model.stopManualQueue() }
                         .buttonStyle(.softSurface(size: .mini, destructive: true))
+                } else {
+                    Button(L10n.tr("清空")) { model.clearFinishedQueueJobs() }
+                        .buttonStyle(.softSurface(size: .mini, destructive: true))
                 }
             }
 
@@ -670,14 +673,21 @@ struct MenuBarView: View {
 
     private var recentHistorySection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
+            HStack(spacing: 6) {
                 Text(L10n.tr("最近压缩"))
                     .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(.secondary)
-                Spacer()
+                    .lineLimit(1)
+                Spacer(minLength: 4)
                 Text(L10n.tr("保留最近 10 项"))
                     .font(.system(size: 9.5, weight: .medium))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Button(L10n.tr("清空")) {
+                    model.clearHistory()
+                }
+                .buttonStyle(.softSurface(size: .mini, destructive: true))
+                .help(L10n.tr("清空本地历史记录"))
             }
 
             VStack(spacing: 5) {
