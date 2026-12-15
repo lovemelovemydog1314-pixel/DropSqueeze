@@ -89,6 +89,34 @@ final class DropZoneBehaviorTests: XCTestCase {
         XCTAssertEqual(reloaded.activeScenarioDisplayTitle, "自定义")
     }
 
+    @MainActor
+    func testSavedProfileMatchingBuiltInScenarioKeepsItsOwnIdentity() throws {
+        let suiteName = "DropSqueezeTests.saved-scenario.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let settings = RulesSettings(defaults: defaults)
+        settings.applyScenario(.balanced)
+        XCTAssertEqual(settings.activeScenario, .balanced)
+
+        let profile = try XCTUnwrap(settings.saveCurrentProfile(name: "我的均衡方案"))
+        XCTAssertEqual(settings.activeSavedProfile?.id, profile.id)
+        XCTAssertNil(settings.activeScenario, "A saved profile must not be reported as the built-in scenario with the same values.")
+        XCTAssertEqual(settings.activeScenarioDisplayTitle, "我的均衡方案")
+
+        // The identity survives relaunching from persisted defaults.
+        let reloaded = RulesSettings(defaults: defaults)
+        XCTAssertEqual(reloaded.activeSavedProfile?.id, profile.id)
+        XCTAssertNil(reloaded.activeScenario)
+        XCTAssertEqual(reloaded.activeScenarioDisplayTitle, "我的均衡方案")
+
+        // Switching to the built-in scenario that has identical values still selects that scenario.
+        reloaded.applyScenario(.balanced)
+        XCTAssertEqual(reloaded.activeScenario, .balanced)
+        XCTAssertNil(reloaded.activeSavedProfile)
+        XCTAssertEqual(reloaded.activeScenarioDisplayTitle, L10n.tr("均衡"))
+    }
+
     func testHotKeyShortcutDisplayFormatting() {
         XCTAssertEqual(HotKeyShortcut.defaultToggleDropZone.displayString, "⌥⇧D")
         XCTAssertEqual(HotKeyShortcut.defaultCompressClipboard.displayString, "⇧⌘C")

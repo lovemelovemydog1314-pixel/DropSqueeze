@@ -1162,10 +1162,17 @@ final class RulesSettings: ObservableObject {
     }
 
     var activeScenario: CompressionScenario? {
-        if let activeScenarioIdentifier,
-           activeScenarioIdentifier.hasPrefix("scenario:"),
-           let scenario = CompressionScenario(rawValue: String(activeScenarioIdentifier.dropFirst("scenario:".count))) {
-            return scenario
+        if let activeScenarioIdentifier {
+            if activeScenarioIdentifier.hasPrefix("scenario:"),
+               let scenario = CompressionScenario(rawValue: String(activeScenarioIdentifier.dropFirst("scenario:".count))) {
+                return scenario
+            }
+            // A saved profile keeps its own identity even when its values happen to match a built-in
+            // scenario. Falling back to value matching here would hide the profile name and make the
+            // matching scenario look selected (so switching to it would be treated as a no-op).
+            if activeScenarioIdentifier.hasPrefix("saved:") {
+                return nil
+            }
         }
         return CompressionScenario.allCases.first { matchesProfile($0.profile) }
     }

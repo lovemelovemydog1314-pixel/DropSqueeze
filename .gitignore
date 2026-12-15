@@ -16,3 +16,7 @@ build/
 
 # Rust / Cargo build artifacts
 Native/ImageCodecKit/target/
+
+# Python caches
+__pycache__/
+*.pyc

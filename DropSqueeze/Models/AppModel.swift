@@ -1505,8 +1505,13 @@ final class AppModel: ObservableObject {
     }
 
     func clearAllCaches() {
+        // Only an in-progress shelf recompression owns the shared video cancellation token here.
+        // Clearing caches while a manual drop video is encoding must not abort that job.
+        let cancellingShelfRecompress = isRecompressingShelf
         shelfRecompressGeneration = UUID()
-        activeVideoCancellation?.cancel()
+        if cancellingShelfRecompress {
+            activeVideoCancellation?.cancel()
+        }
         shelfRecompressTask?.cancel()
         shelfRecompressTask = nil
         isRecompressingShelf = false
@@ -3230,7 +3235,12 @@ final class AppModel: ObservableObject {
                 outputURL = writtenURL
                 originalSize = Int64(compressed.originalByteCount)
                 resultSize = Int64(compressed.data.count)
-                didConvertImageFormat = ImageCompressor.typeIdentifier(forFileExtension: ext) != compressed.typeIdentifier
+                // Compare the real container types: a file whose extension does not match its
+                // contents (for example a PNG saved as .jpg) is not a format conversion when the
+                // output keeps the detected source format.
+                let inputTypeIdentifier = detectedImageType
+                    ?? ImageCompressor.typeIdentifier(forFileExtension: ext)
+                didConvertImageFormat = inputTypeIdentifier != compressed.typeIdentifier
             } else {
                 if selectedGIFConversion {
                     outputURL = try await GIFGenerator.generateSmallerGIF(
