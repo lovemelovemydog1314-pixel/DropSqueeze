@@ -668,3 +668,6 @@
 "当前已有 %d 个压缩结果，将基于原素材重新压缩。" = "%d komprimierte Dateien vorhanden. Es wird aus den Originalen neu komprimiert.";
 "仅切换" = "Nur wechseln";
 "重新压缩" = "Neu komprimieren";
+"模拟 Pro 权限" = "Pro-Zugang simulieren";
+"Debug: 模拟解锁 Pro" = "Debug: Pro-Zugang simulieren";
+"Debug Pro" = "Debug-Pro";

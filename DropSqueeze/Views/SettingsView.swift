@@ -17,6 +17,19 @@ struct SettingsView: View {
     @FocusState private var isImageMaxSizeFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    init(
+        model: AppModel,
+        settings: RulesSettings,
+        purchaseManager: PurchaseManager,
+        initiallyExpandAdvanced: Bool = false
+    ) {
+        _model = ObservedObject(wrappedValue: model)
+        _settings = ObservedObject(wrappedValue: settings)
+        _purchaseManager = ObservedObject(wrappedValue: purchaseManager)
+        _showingAdvancedCompression = State(initialValue: initiallyExpandAdvanced)
+        _showingAdvancedAutomation = State(initialValue: initiallyExpandAdvanced)
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
@@ -202,13 +215,36 @@ struct SettingsView: View {
         }
     }
 
+    /// A menu picker with its label on its own line so long localized option values
+    /// never get squeezed or ellipsized next to a trailing label.
+    private func stackedMenuPicker<Value: Hashable, Content: View>(
+        _ title: String,
+        selection: Binding<Value>,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            Picker(selection: selection) {
+                content()
+            } label: {
+                EmptyView()
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityLabel(Text(verbatim: title))
+        }
+    }
+
     private var advancedImageSection: some View {
         VStack(alignment: .leading, spacing: 9) {
             Text(L10n.tr("图片与动图压缩"))
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.secondary)
 
-            Picker(L10n.tr("文件输出格式"), selection: Binding(
+            stackedMenuPicker(L10n.tr("文件输出格式"), selection: Binding(
                 get: { settings.imageFileOutputFormat },
                 set: { model.setImageFileOutputFormat($0) }
             )) {
@@ -219,7 +255,7 @@ struct SettingsView: View {
                 }
             }
 
-            Picker(L10n.tr("最长边分辨率上限"), selection: Binding(
+            stackedMenuPicker(L10n.tr("最长边分辨率上限"), selection: Binding(
                 get: { settings.imageResizePreset },
                 set: { settings.setImageResizePreset($0) }
             )) {
@@ -228,7 +264,7 @@ struct SettingsView: View {
                 }
             }
 
-            Picker(L10n.tr("PNG 压缩模式"), selection: Binding(
+            stackedMenuPicker(L10n.tr("PNG 压缩模式"), selection: Binding(
                 get: { settings.pngOptimizationMode },
                 set: { settings.setPNGOptimizationMode($0) }
             )) {
@@ -253,10 +289,12 @@ struct SettingsView: View {
             HStack(spacing: 8) {
                 Text(L10n.tr("图片体积上限"))
                     .font(.system(size: 11))
-                Spacer()
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
                 TextField(L10n.tr("留空关闭"), text: $imageMaximumSizeText)
                     .textFieldStyle(.roundedBorder)
-                    .frame(width: 96)
+                    .frame(width: 192)
                     .focused($isImageMaxSizeFocused)
                     .onAppear {
                         imageMaximumSizeText = settings.imageMaximumSizeMB.map { String(format: "%g", $0) } ?? ""
@@ -305,7 +343,7 @@ struct SettingsView: View {
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.secondary)
 
-            Picker(L10n.tr("画质预设档位"), selection: Binding(
+            stackedMenuPicker(L10n.tr("画质预设档位"), selection: Binding(
                 get: { settings.videoOutputPreset },
                 set: { model.setVideoOutputPreset($0) }
             )) {
@@ -314,7 +352,7 @@ struct SettingsView: View {
                 }
             }
 
-            Picker(L10n.tr("视频编码格式"), selection: Binding(
+            stackedMenuPicker(L10n.tr("视频编码格式"), selection: Binding(
                 get: { settings.videoCodecPreference },
                 set: { settings.setVideoCodecPreference($0) }
             )) {
@@ -323,7 +361,7 @@ struct SettingsView: View {
                 }
             }
 
-            Picker(L10n.tr("目标码率品质"), selection: Binding(
+            stackedMenuPicker(L10n.tr("目标码率品质"), selection: Binding(
                 get: { settings.videoBitrateTarget },
                 set: { settings.setVideoBitrateTarget($0) }
             )) {
@@ -332,7 +370,7 @@ struct SettingsView: View {
                 }
             }
 
-            Picker(L10n.tr("帧率上限限制"), selection: Binding(
+            stackedMenuPicker(L10n.tr("帧率上限限制"), selection: Binding(
                 get: { settings.videoFrameRate },
                 set: { settings.setVideoFrameRate($0) }
             )) {
@@ -349,10 +387,12 @@ struct SettingsView: View {
             HStack(spacing: 8) {
                 Text(L10n.tr("自定义体积上限"))
                     .font(.system(size: 11))
-                Spacer()
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
                 TextField(L10n.tr("留空使用预设"), text: $videoMaximumSizeText)
                     .textFieldStyle(.roundedBorder)
-                    .frame(width: 96)
+                    .frame(width: 160)
                     .onAppear {
                         videoMaximumSizeText = settings.videoMaximumSizeMB.map(String.init) ?? ""
                     }
@@ -393,15 +433,18 @@ struct SettingsView: View {
 
     private var advancedSavedProfilesSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 6) {
                 TextField(L10n.tr("方案名称（例如：微信公众号图）"), text: $newProfileName)
                     .textFieldStyle(.roundedBorder)
-                Button(L10n.tr("保存当前配置")) {
-                    guard settings.saveCurrentProfile(name: newProfileName) != nil else { return }
-                    newProfileName = ""
+                HStack {
+                    Spacer()
+                    Button(L10n.tr("保存当前配置")) {
+                        guard settings.saveCurrentProfile(name: newProfileName) != nil else { return }
+                        newProfileName = ""
+                    }
+                    .buttonStyle(.softSurface(size: .small))
+                    .disabled(newProfileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
-                .buttonStyle(.softSurface(size: .small))
-                .disabled(newProfileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
 
             if !settings.savedProfiles.isEmpty {
@@ -745,7 +788,7 @@ struct SettingsView: View {
                         }
                         .labelsHidden()
                         .pickerStyle(.menu)
-                        .frame(width: 150)
+                        .frame(width: 180)
                     }
 
                     HStack {
@@ -776,14 +819,12 @@ struct SettingsView: View {
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
 
-                HStack(spacing: 8) {
+                FlowLayout(spacing: 8) {
                     Button(L10n.tr("查看隐私声明")) { model.requestPrivacyPolicy() }
                         .buttonStyle(.softSurface(size: .mini))
 
                     Button(L10n.tr("开源许可")) { showingOpenSourceLicenses = true }
                         .buttonStyle(.softSurface(size: .mini))
-
-                    Spacer()
 
                     Button(L10n.tr("清空本地历史记录")) { model.clearHistory() }
                         .buttonStyle(.softSurface(size: .mini, destructive: true))
@@ -827,7 +868,7 @@ struct SettingsView: View {
 
                 HStack(spacing: 8) {
                     StatusBadge(title: "DEBUG", color: .orange)
-                    Text("模拟 Pro 权限")
+                    Text(L10n.tr("模拟 Pro 权限"))
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -1143,7 +1184,7 @@ struct FolderRuleEditor: View {
                     Text(L10n.tr("最大文件大小"))
                     TextField(L10n.tr("不限"), text: $maximumSizeText)
                         .textFieldStyle(.roundedBorder)
-                        .frame(width: 72)
+                        .frame(width: 92)
                         .onChange(of: maximumSizeText) { value in
                             let digits = String(value.filter(\.isNumber).prefix(7))
                             if digits != value { maximumSizeText = digits }

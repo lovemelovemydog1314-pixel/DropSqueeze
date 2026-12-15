@@ -142,7 +142,7 @@ struct PaywallView: View {
                         HStack(spacing: 5) {
                             Image(systemName: "hammer.fill")
                                 .font(.system(size: 9.5, weight: .semibold))
-                            Text("Debug: 模拟解锁 Pro")
+                            Text(L10n.tr("Debug: 模拟解锁 Pro"))
                                 .font(.system(size: 10.5, weight: .semibold))
                         }
                         .foregroundStyle(Color.orange)

@@ -26,6 +26,36 @@
           "locale": "ja_JP",
           "displayName": "Pro 買い切り",
           "description": "一度の購入ですべての Pro 機能を無期限に利用できます。"
+        },
+        {
+          "locale": "ko_KR",
+          "displayName": "Pro 평생 구매",
+          "description": "한 번 구매로 모든 Pro 기능을 평생 이용하세요."
+        },
+        {
+          "locale": "de_DE",
+          "displayName": "Pro-Dauerkauf",
+          "description": "Einmal kaufen und alle Pro-Funktionen dauerhaft nutzen."
+        },
+        {
+          "locale": "fr_FR",
+          "displayName": "Achat définitif Pro",
+          "description": "Achetez une fois et profitez à vie de toutes les fonctionnalités Pro."
+        },
+        {
+          "locale": "es_ES",
+          "displayName": "Compra de por vida Pro",
+          "description": "Compra una vez y disfruta de todas las funciones Pro de por vida."
+        },
+        {
+          "locale": "it_IT",
+          "displayName": "Acquisto Pro a vita",
+          "description": "Acquista una volta e usa tutte le funzionalità Pro per sempre."
+        },
+        {
+          "locale": "pt_BR",
+          "displayName": "Compra vitalícia Pro",
+          "description": "Compre uma vez e aproveite todos os recursos Pro para sempre."
         }
       ],
       "productID": "com.muzi.dropsqueeze.pro.lifetime",
@@ -72,6 +102,36 @@
               "locale": "ja_JP",
               "displayName": "Pro 年間サブスクリプション",
               "description": "サブスクリプション期間中はすべての Pro 機能を利用できます。"
+            },
+            {
+              "locale": "ko_KR",
+              "displayName": "Pro 연간 구독",
+              "description": "구독 기간 동안 모든 Pro 기능을 이용하세요."
+            },
+            {
+              "locale": "de_DE",
+              "displayName": "Pro-Jahresabonnement",
+              "description": "Alle Pro-Funktionen während des Abonnements nutzen."
+            },
+            {
+              "locale": "fr_FR",
+              "displayName": "Abonnement annuel Pro",
+              "description": "Profitez de toutes les fonctionnalités Pro pendant votre abonnement."
+            },
+            {
+              "locale": "es_ES",
+              "displayName": "Suscripción anual Pro",
+              "description": "Disfruta de todas las funciones Pro mientras dure la suscripción."
+            },
+            {
+              "locale": "it_IT",
+              "displayName": "Abbonamento annuale Pro",
+              "description": "Usa tutte le funzionalità Pro durante l’abbonamento."
+            },
+            {
+              "locale": "pt_BR",
+              "displayName": "Assinatura anual Pro",
+              "description": "Aproveite todos os recursos Pro durante a assinatura."
             }
           ],
           "productID": "com.muzi.dropsqueeze.pro.annual",

@@ -685,3 +685,6 @@
 "当前已有 %d 个压缩结果，将基于原素材重新压缩。" = "%d compressed items are ready. Recompressing will start from the original files.";
 "仅切换" = "Switch Only";
 "重新压缩" = "Recompress";
+"模拟 Pro 权限" = "Simulate Pro access";
+"Debug: 模拟解锁 Pro" = "Debug: Simulate Pro unlock";
+"Debug Pro" = "Debug Pro";

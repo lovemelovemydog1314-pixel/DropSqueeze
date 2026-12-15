@@ -35,7 +35,7 @@ DropSqueeze is a menu bar utility that compresses screenshots and recordings loc
 
 Open `DropSqueeze.xcodeproj`, select the `DropSqueeze` scheme, and build for macOS 13 or later. The project supports both Apple silicon and Intel Macs.
 
-For a local purchase-flow check, select `DropSqueezeTests/Fixtures/Localization.storekit` under the scheme's Run options. It includes both products and the four target languages; its prices are placeholders for testing only and do not set App Store prices. The checked-in scheme does not enable this fixture by default. For sandbox purchase testing, create and submit the products in App Store Connect first.
+For a local purchase-flow check, select `DropSqueezeTests/Fixtures/Localization.storekit` under the scheme's Run options. It includes both products localized in all ten app languages (简体中文, 繁體中文, English, 日本語, 한국어, Deutsch, Français, Español, Italiano, Português (Brasil)); its prices are placeholders for testing only and do not set App Store prices. The checked-in scheme does not enable this fixture by default. For sandbox purchase testing, create and submit the products in App Store Connect first.
 
 ## Before App Store submission
 
@@ -44,7 +44,7 @@ For a local purchase-flow check, select `DropSqueezeTests/Fixtures/Localization.
 3. Configure the Developer Team, App Store provisioning, and distribution signing in Xcode. The checked-in target uses local ad-hoc signing for development; that identity cannot be submitted to the Mac App Store.
 4. Complete sandbox purchase, restore, quota, folder-bookmark, and release smoke checks on supported macOS versions before submitting.
 
-The App Store purchase sheet and product listing use App Store Connect metadata, independently of the app's language setting. Configure and verify all four localizations for both products there:
+The App Store purchase sheet and product listing use App Store Connect metadata, independently of the app's language setting. Configure and verify all ten localizations for both products there:
 
 | Language | Annual subscription | Lifetime purchase |
 | --- | --- | --- |
@@ -52,6 +52,12 @@ The App Store purchase sheet and product listing use App Store Connect metadata,
 | 繁體中文 | Pro 年度訂閱 | Pro 終身買斷 |
 | English | Pro annual subscription | Pro lifetime purchase |
 | 日本語 | Pro 年間サブスクリプション | Pro 買い切り |
+| 한국어 | Pro 연간 구독 | Pro 평생 구매 |
+| Deutsch | Pro-Jahresabonnement | Pro-Dauerkauf |
+| Français | Abonnement annuel Pro | Achat définitif Pro |
+| Español | Suscripción anual Pro | Compra de por vida Pro |
+| Italiano | Abbonamento annuale Pro | Acquisto Pro a vita |
+| Português (Brasil) | Assinatura anual Pro | Compra vitalícia Pro |
 
 Suggested product descriptions:
 
@@ -61,6 +67,12 @@ Suggested product descriptions:
 | 繁體中文 | 訂閱期間享有全部 Pro 功能。 | 一次購買，永久享有全部 Pro 功能。 |
 | English | Enjoy all Pro features while subscribed. | Buy once and enjoy all Pro features for life. |
 | 日本語 | サブスクリプション期間中はすべての Pro 機能を利用できます。 | 一度の購入ですべての Pro 機能を無期限に利用できます。 |
+| 한국어 | 구독 기간 동안 모든 Pro 기능을 이용하세요. | 한 번 구매로 모든 Pro 기능을 평생 이용하세요. |
+| Deutsch | Alle Pro-Funktionen während des Abonnements nutzen. | Einmal kaufen und alle Pro-Funktionen dauerhaft nutzen. |
+| Français | Profitez de toutes les fonctionnalités Pro pendant votre abonnement. | Achetez une fois et profitez à vie de toutes les fonctionnalités Pro. |
+| Español | Disfruta de todas las funciones Pro mientras dure la suscripción. | Compra una vez y disfruta de todas las funciones Pro de por vida. |
+| Italiano | Usa tutte le funzionalità Pro durante l’abbonamento. | Acquista una volta e usa tutte le funzionalità Pro per sempre. |
+| Português (Brasil) | Aproveite todos os recursos Pro durante a assinatura. | Compre uma vez e aproveite todos os recursos Pro para sempre. |
 
 Configure the descriptions, subscription period, and prices in App Store Connect, then check the system purchase sheet in a sandbox account for each language. The locally bundled translations cannot change Apple's purchase sheet.
 

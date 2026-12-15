@@ -103,7 +103,7 @@ struct OutputComparisonView: View {
                         }
                     }
                     .pickerStyle(.segmented)
-                    .frame(width: 170)
+                    .frame(width: 240)
                 }
 
                 Button(L10n.tr("完成")) { closeWindow() }

@@ -333,7 +333,9 @@ struct MenuBarView: View {
 
     private var quickActionControls: some View {
         let dropZoneShortcut = model.settings.toggleDropZoneShortcut?.displayString
-        return HStack(spacing: 8) {
+        // Stack the two primary actions vertically so longer localized titles
+        // (e.g. German, French, Japanese) never compete for half of the popover width.
+        return VStack(spacing: 6) {
             // DropZone toggle button
             Button {
                 withAnimation(reduceMotion ? nil : DesignTokens.quickSpring) {
@@ -347,8 +349,8 @@ struct MenuBarView: View {
                     Text(model.isDropZoneVisible ? L10n.tr("收起压缩舱") : L10n.tr("唤出压缩舱"))
                         .font(.system(size: 11, weight: .medium))
                         .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                    Spacer()
+                        .minimumScaleFactor(0.85)
+                    Spacer(minLength: 4)
                     if let dropZoneShortcut, model.settings.globalHotkeysEnabled {
                         Text(dropZoneShortcut)
                             .font(.system(size: 9, weight: .semibold, design: .rounded))
@@ -373,12 +375,23 @@ struct MenuBarView: View {
             Button {
                 model.requestVideoQuickEdit()
             } label: {
-                Label(L10n.tr("视频轻编辑"), systemImage: "scissors")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Color.accentColor)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 7)
-                    .interactiveCard(cornerRadius: 8, isSelected: true)
+                HStack(spacing: 6) {
+                    Image(systemName: "scissors")
+                        .font(.system(size: 11))
+                    Text(L10n.tr("视频轻编辑"))
+                        .font(.system(size: 11, weight: .medium))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .foregroundStyle(Color.accentColor)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .frame(maxWidth: .infinity)
+                .interactiveCard(cornerRadius: 8, isSelected: true)
             }
             .buttonStyle(.tactile)
             .help(L10n.tr("剪辑片段、导出 GIF 或提取音频"))
@@ -538,7 +551,8 @@ struct MenuBarView: View {
                     Text(L10n.tr("在设置中选择自动监控的截图文件夹"))
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
 
@@ -801,7 +815,7 @@ struct MenuBarView: View {
                     HStack(spacing: 4) {
                         Image(systemName: "hammer.fill")
                             .font(.system(size: 8.5, weight: .semibold))
-                        Text("Debug Pro")
+                        Text(L10n.tr("Debug Pro"))
                             .font(.system(size: 9.5, weight: .semibold))
                     }
                     .padding(.horizontal, 7)
@@ -1060,7 +1074,8 @@ struct VideoQuickEditView: View {
                 Text(L10n.tr("选择片段后压缩、转 GIF 或提取音频。原视频会完整保留。"))
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             Spacer()
@@ -1237,7 +1252,8 @@ struct VideoQuickEditView: View {
                             action = next
                         }
                     }
-                )
+                ),
+                stacked: true
             )
             .disabled(isProcessing)
 
@@ -1342,25 +1358,30 @@ struct VideoQuickEditView: View {
     }
 
     private var footerBar: some View {
-        HStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 8) {
             Text(actionDetail)
                 .font(.system(size: 10.5))
                 .foregroundStyle(.tertiary)
-                .lineLimit(2)
-            Spacer()
-            Button(L10n.tr("完成")) { closeWindow() }
-                .buttonStyle(.softSurface(size: .regular))
-                .keyboardShortcut(.cancelAction)
+                .fixedSize(horizontal: false, vertical: true)
 
-            Button {
-                Task { await processSelection() }
-            } label: {
-                Label(isProcessing ? L10n.tr("处理中") : action.title, systemImage: action.systemImage)
-                    .frame(minWidth: 120)
+            HStack(spacing: 10) {
+                Spacer()
+                Button(L10n.tr("完成")) { closeWindow() }
+                    .buttonStyle(.softSurface(size: .regular))
+                    .keyboardShortcut(.cancelAction)
+
+                Button {
+                    Task { await processSelection() }
+                } label: {
+                    Label(isProcessing ? L10n.tr("处理中") : action.title, systemImage: action.systemImage)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .frame(minWidth: 120)
+                }
+                .buttonStyle(.softSurface(prominent: true, size: .regular))
+                .disabled(sourceURL == nil || durationSeconds < VideoTrimRange.minimumDuration || isProcessing)
+                .keyboardShortcut(.defaultAction)
             }
-            .buttonStyle(.softSurface(prominent: true, size: .regular))
-            .disabled(sourceURL == nil || durationSeconds < VideoTrimRange.minimumDuration || isProcessing)
-            .keyboardShortcut(.defaultAction)
         }
     }
 
@@ -1665,7 +1686,7 @@ struct VideoQuickEditView: View {
     }
 }
 
-private struct ClipboardCollectionItemCard: View {
+struct ClipboardCollectionItemCard: View {
     @ObservedObject private var l10n = LocalizationManager.shared
     let item: ClipboardCollectionItem
     let onCopy: () -> Void
@@ -1717,10 +1738,10 @@ private struct ClipboardCollectionItemCard: View {
                 .font(.system(size: 9, weight: .semibold))
                 .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.softSurface(prominent: justCopied, tint: justCopied ? DesignTokens.emerald : .accentColor, size: .mini, fullWidth: true))
+            .buttonStyle(.softSurface(prominent: justCopied, tint: justCopied ? DesignTokens.emerald : .accentColor, size: .mini, fullWidth: true, allowsMultiline: true))
         }
         .padding(7)
-        .frame(width: 156, height: 124)
+        .frame(width: 184, height: 124)
         .background(
             isHovered ? DesignTokens.cardHoverFill : DesignTokens.cardFill,
             in: RoundedRectangle(cornerRadius: 8, style: .continuous)

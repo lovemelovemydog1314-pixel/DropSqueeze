@@ -180,6 +180,7 @@ struct SoftSurfaceButtonStyle: ButtonStyle {
     var size: SoftButtonSize = .small
     var fullWidth: Bool = false
     var destructive: Bool = false
+    var allowsMultiline: Bool = false
 
     func makeBody(configuration: Configuration) -> some View {
         SoftSurfaceButtonWrapper(
@@ -188,7 +189,8 @@ struct SoftSurfaceButtonStyle: ButtonStyle {
             tint: tint,
             size: size,
             fullWidth: fullWidth,
-            destructive: destructive
+            destructive: destructive,
+            allowsMultiline: allowsMultiline
         ) {
             configuration.label
         }
@@ -202,6 +204,7 @@ private struct SoftSurfaceButtonWrapper<Content: View>: View {
     let size: SoftButtonSize
     let fullWidth: Bool
     let destructive: Bool
+    let allowsMultiline: Bool
     @ViewBuilder let content: () -> Content
 
     @State private var isHovered = false
@@ -211,7 +214,9 @@ private struct SoftSurfaceButtonWrapper<Content: View>: View {
     var body: some View {
         content()
             .font(size.font)
-            .lineLimit(1)
+            .lineLimit(allowsMultiline ? 2 : 1)
+            .multilineTextAlignment(.center)
+            .minimumScaleFactor(0.8)
             .frame(maxWidth: fullWidth ? .infinity : nil)
             .padding(.horizontal, size.horizontalPadding)
             .padding(.vertical, size.verticalPadding)
@@ -281,14 +286,16 @@ extension ButtonStyle where Self == SoftSurfaceButtonStyle {
         tint: Color = .accentColor,
         size: SoftButtonSize = .small,
         fullWidth: Bool = false,
-        destructive: Bool = false
+        destructive: Bool = false,
+        allowsMultiline: Bool = false
     ) -> SoftSurfaceButtonStyle {
         SoftSurfaceButtonStyle(
             prominent: prominent,
             tint: tint,
             size: size,
             fullWidth: fullWidth,
-            destructive: destructive
+            destructive: destructive,
+            allowsMultiline: allowsMultiline
         )
     }
 }
@@ -376,6 +383,7 @@ struct MatchedTabItem: Identifiable {
 struct MatchedTabBar: View {
     let items: [MatchedTabItem]
     @Binding var selection: Int
+    var stacked: Bool = false
     @Namespace private var tabNamespace
     @State private var hoveredTag: Int?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -394,12 +402,29 @@ struct MatchedTabBar: View {
                         }
                     }
                 } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: item.icon)
-                            .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
-                        Text(item.title)
-                            .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
-                            .lineLimit(1)
+                    Group {
+                        if stacked {
+                            VStack(spacing: 3) {
+                                Image(systemName: item.icon)
+                                    .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                                Text(item.title)
+                                    .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.center)
+                                    .minimumScaleFactor(0.8)
+                                    .frame(minHeight: 28, alignment: .center)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        } else {
+                            HStack(spacing: 5) {
+                                Image(systemName: item.icon)
+                                    .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
+                                Text(item.title)
+                                    .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                            }
+                        }
                     }
                     .foregroundStyle(isSelected ? Color.primary : (isHovered ? Color.primary.opacity(0.85) : Color.secondary))
                     .frame(maxWidth: .infinity)
@@ -782,10 +807,11 @@ struct MetricCounterCard: View {
                 Text(subtitle)
                     .font(.system(size: 9.5, weight: .medium))
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .background(
@@ -804,5 +830,73 @@ struct MetricCounterCard: View {
                 isHovered = hovering
             }
         }
+    }
+}
+
+
+// MARK: - Wrapping Layout
+
+/// Lays out children left-to-right and wraps overflowing items onto new rows.
+/// Used for action rows whose localized button titles vary widely in width.
+struct FlowLayout: Layout {
+    var spacing: CGFloat = 8
+    var rowSpacing: CGFloat? = nil
+    var alignment: HorizontalAlignment = .leading
+
+    private var verticalSpacing: CGFloat { rowSpacing ?? spacing }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        let rows = arrangeRows(maxWidth: maxWidth, subviews: subviews)
+        let height = rows.reduce(CGFloat.zero) { $0 + $1.height } + verticalSpacing * CGFloat(max(0, rows.count - 1))
+        let width = rows.map(\.width).max() ?? 0
+        return CGSize(width: proposal.width.map { min($0, maxWidth) } ?? width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let rows = arrangeRows(maxWidth: bounds.width, subviews: subviews)
+        var y = bounds.minY
+        for row in rows {
+            var x: CGFloat
+            switch alignment {
+            case .center: x = bounds.midX - row.width / 2
+            case .trailing: x = bounds.maxX - row.width
+            default: x = bounds.minX
+            }
+            for item in row.items {
+                let size = subviews[item.index].sizeThatFits(.unspecified)
+                subviews[item.index].place(
+                    at: CGPoint(x: x, y: y + (row.height - size.height) / 2),
+                    anchor: .topLeading,
+                    proposal: ProposedViewSize(width: size.width, height: size.height)
+                )
+                x += size.width + spacing
+            }
+            y += row.height + verticalSpacing
+        }
+    }
+
+    private struct Row {
+        var items: [(index: Int, size: CGSize)] = []
+        var width: CGFloat = 0
+        var height: CGFloat = 0
+    }
+
+    private func arrangeRows(maxWidth: CGFloat, subviews: Subviews) -> [Row] {
+        var rows: [Row] = []
+        var current = Row()
+        for index in subviews.indices {
+            let size = subviews[index].sizeThatFits(.unspecified)
+            let proposedWidth = current.items.isEmpty ? size.width : current.width + spacing + size.width
+            if !current.items.isEmpty && proposedWidth > maxWidth {
+                rows.append(current)
+                current = Row()
+            }
+            current.width = current.items.isEmpty ? size.width : current.width + spacing + size.width
+            current.height = max(current.height, size.height)
+            current.items.append((index, size))
+        }
+        if !current.items.isEmpty { rows.append(current) }
+        return rows
     }
 }

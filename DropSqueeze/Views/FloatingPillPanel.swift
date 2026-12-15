@@ -4,7 +4,19 @@ import SwiftUI
 
 @MainActor
 final class FloatingPillPanelController {
-    private static let canvasShadowPadding: CGFloat = 14
+    static let canvasShadowPadding: CGFloat = 14
+    private static let baseCanvasWidth: CGFloat = 470
+    private static let canvasHeight: CGFloat = 56
+
+    /// Canvas width (including shadow padding) needed for the pill's current action set.
+    /// The pill gains compact quick-adjust buttons for image results and an OCR button
+    /// when recognized text is available, so the HUD widens instead of squeezing its copy.
+    static func canvasWidth(quickAdjust: Bool, hasRecognizedText: Bool) -> CGFloat {
+        var core = baseCanvasWidth
+        if quickAdjust { core += 52 }
+        if hasRecognizedText { core += 108 }
+        return core + canvasShadowPadding * 2
+    }
 
     private let panel: NSPanel
     private let model: AppModel
@@ -21,7 +33,7 @@ final class FloatingPillPanelController {
     init(model: AppModel) {
         self.model = model
         let pad = Self.canvasShadowPadding
-        let size = NSSize(width: 470 + pad * 2, height: 56 + pad * 2)
+        let size = NSSize(width: Self.baseCanvasWidth + pad * 2, height: Self.canvasHeight + pad * 2)
         let panel = NSPanel(
             contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -60,6 +72,18 @@ final class FloatingPillPanelController {
         presentationGeneration += 1
         dismissTimer?.invalidate()
         dismissTimer = nil
+
+        let width = Self.canvasWidth(
+            quickAdjust: model.canQuickAdjustLatestOutput,
+            hasRecognizedText: !(model.latestRecognizedText ?? "").isEmpty
+        )
+        let size = NSSize(
+            width: width,
+            height: Self.canvasHeight + Self.canvasShadowPadding * 2
+        )
+        var resizedFrame = panel.frame
+        resizedFrame.size = size
+        panel.setFrame(resizedFrame, display: false)
 
         guard let target = targetFrame() else { return }
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
@@ -212,6 +236,8 @@ struct FloatingPillView: View {
                 HStack(spacing: 5) {
                     Text(L10n.tr("压缩完成"))
                         .font(.system(size: 11, weight: .bold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
 
                     if let item = model.history.first {
                         let isConversion = item.kind == .imageFile && item.resultBytes >= item.originalBytes
@@ -236,6 +262,8 @@ struct FloatingPillView: View {
                         .foregroundStyle(DesignTokens.floatingSecondaryText)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
+                        .truncationMode(.middle)
+                        .help(outputURL.lastPathComponent)
                 } else if model.history.first?.kind == .clipboardImage {
                     Text(L10n.tr("已替换剪贴板 · 按 ⌘V 立即粘贴"))
                         .font(.system(size: 10, weight: .medium))

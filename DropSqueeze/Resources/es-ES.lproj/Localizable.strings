@@ -668,3 +668,6 @@
 "当前已有 %d 个压缩结果，将基于原素材重新压缩。" = "Ya hay %d resultados comprimidos. Se volverá a comprimir desde los originales.";
 "仅切换" = "Solo cambiar";
 "重新压缩" = "Recomprimir";
+"模拟 Pro 权限" = "Simular acceso Pro";
+"Debug: 模拟解锁 Pro" = "Depuración: simular desbloqueo Pro";
+"Debug Pro" = "Pro depuración";

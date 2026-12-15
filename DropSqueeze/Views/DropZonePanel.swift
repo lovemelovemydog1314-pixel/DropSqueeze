@@ -1899,23 +1899,25 @@ struct DropZoneView: View {
                     .foregroundStyle(DesignTokens.floatingSecondaryText)
                     .fixedSize(horizontal: false, vertical: true)
 
-                HStack(spacing: 6) {
-                    Button(L10n.tr("取消")) {
-                        podState.cancelModeSwitch()
-                    }
-                    .buttonStyle(.softSurface(size: .mini))
+                VStack(spacing: 6) {
+                    HStack(spacing: 6) {
+                        Button(L10n.tr("取消")) {
+                            podState.cancelModeSwitch()
+                        }
+                        .buttonStyle(.softSurface(size: .mini))
 
-                    Spacer(minLength: 4)
+                        Spacer(minLength: 4)
 
-                    Button(L10n.tr("仅切换")) {
-                        podState.confirmModeSwitch(recompress: false, model: model)
+                        Button(L10n.tr("仅切换")) {
+                            podState.confirmModeSwitch(recompress: false, model: model)
+                        }
+                        .buttonStyle(.softSurface(size: .mini))
                     }
-                    .buttonStyle(.softSurface(size: .mini))
 
                     Button(L10n.tr("重新压缩")) {
                         podState.confirmModeSwitch(recompress: true, model: model)
                     }
-                    .buttonStyle(.softSurface(prominent: true, size: .mini))
+                    .buttonStyle(.softSurface(prominent: true, size: .mini, fullWidth: true))
                 }
             }
             .padding(12)
@@ -2100,115 +2102,48 @@ struct DropZoneView: View {
         let isQuickSelected = quickScenarios.contains { settings.activeScenario == $0.0 }
         let moreTitle = isQuickSelected ? L10n.tr("更多") : settings.activeScenarioDisplayTitle
 
-        return HStack(spacing: 3) {
-            ForEach(quickScenarios, id: \.0) { scenario, label in
-                let isSelected = settings.activeScenario == scenario
-                Button {
-                    withAnimation(reduceMotion ? nil : DesignTokens.quickSpring) {
-                        podState.requestModeSwitch(.scenario(scenario), model: model)
-                    }
-                } label: {
-                    Text(label)
-                        .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
-                        .foregroundStyle(isSelected ? Color.primary : Color.secondary)
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 5)
-                        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        .background {
-                            if isSelected {
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(DesignTokens.cardElevatedFill)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                            .strokeBorder(DesignTokens.panelTopBorder.opacity(0.65), lineWidth: 0.75)
-                                    )
-                                    .shadow(color: Color.black.opacity(0.12), radius: 2, y: 1)
-                                    .matchedGeometryEffect(id: "podModeSelection", in: modeNamespace)
-                            }
-                        }
+        // Two rows of two slots keep long localized mode names (for example
+        // "Benutzerdefiniert" or "Alta qualidade") fully readable inside the 324 pt panel.
+        return VStack(spacing: 3) {
+            HStack(spacing: 3) {
+                ForEach(quickScenarios.prefix(2), id: \.0) { scenario, label in
+                    modeQuickButton(scenario: scenario, label: label)
                 }
-                .buttonStyle(.plain)
             }
-
-            Menu {
-                ForEach(CompressionScenario.allCases.filter {
-                    $0 != .balanced && $0 != .messaging && $0 != .highQuality
-                }) { scenario in
-                    Button {
-                        podState.requestModeSwitch(.scenario(scenario), model: model)
-                    } label: {
-                        HStack {
-                            Text(scenario.requiredProFeature == nil
-                                ? L10n.tr(scenario.title)
-                                : "\(L10n.tr(scenario.title)) · Pro")
-                            if settings.activeScenario == scenario {
-                                Spacer()
-                                Image(systemName: "checkmark")
-                            }
-                        }
-                    }
+            HStack(spacing: 3) {
+                if let third = quickScenarios.last {
+                    modeQuickButton(scenario: third.0, label: third.1)
                 }
+                modeMenuButton(title: moreTitle, isQuickSelected: isQuickSelected)
+            }
+        }
+        .padding(3)
+        .background(DesignTokens.cardFill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(DesignTokens.cardBorder, lineWidth: 0.75)
+        )
+        .disabled(model.isRecompressingShelf || model.isManualQueueRunning)
+    }
 
-                if !settings.savedProfiles.isEmpty {
-                    Divider()
-                    ForEach(settings.savedProfiles) { profile in
-                        Button {
-                            podState.requestModeSwitch(.savedProfile(profile), model: model)
-                        } label: {
-                            HStack {
-                                Text(profile.name)
-                                if settings.activeSavedProfile?.id == profile.id {
-                                    Spacer()
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Divider()
-
-                Button {
-                    podState.requestModeSwitch(.toggleVideoAudio, model: model)
-                } label: {
-                    HStack {
-                        Text(L10n.tr("视频移除音轨（静音）"))
-                        if !settings.videoIncludesAudio {
-                            Spacer()
-                            Image(systemName: "checkmark")
-                        }
-                    }
-                }
-
-                Button {
-                    podState.requestModeSwitch(.toggleStripMetadata, model: model)
-                } label: {
-                    HStack {
-                        Text(L10n.tr("移除隐私元数据 (EXIF/GPS)"))
-                        if settings.stripImageMetadata {
-                            Spacer()
-                            Image(systemName: "checkmark")
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: 2.5) {
-                    Text(moreTitle)
-                        .font(.system(size: 10.5, weight: !isQuickSelected ? .semibold : .medium))
-                        .foregroundStyle(!isQuickSelected ? Color.primary : Color.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 7.5, weight: .bold))
-                        .foregroundStyle(DesignTokens.floatingMutedText)
-                }
+    private func modeQuickButton(scenario: CompressionScenario, label: String) -> some View {
+        let isSelected = settings.activeScenario == scenario
+        return Button {
+            withAnimation(reduceMotion ? nil : DesignTokens.quickSpring) {
+                podState.requestModeSwitch(.scenario(scenario), model: model)
+            }
+        } label: {
+            Text(label)
+                .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
+                .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 5)
                 .padding(.horizontal, 4)
                 .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .background {
-                    if !isQuickSelected {
+                    if isSelected {
                         RoundedRectangle(cornerRadius: 7, style: .continuous)
                             .fill(DesignTokens.cardElevatedFill)
                             .overlay(
@@ -2219,17 +2154,104 @@ struct DropZoneView: View {
                             .matchedGeometryEffect(id: "podModeSelection", in: modeNamespace)
                     }
                 }
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
         }
-        .padding(3)
-        .background(DesignTokens.cardFill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .strokeBorder(DesignTokens.cardBorder, lineWidth: 0.75)
-        )
-        .disabled(model.isRecompressingShelf || model.isManualQueueRunning)
+        .buttonStyle(.plain)
+    }
+
+    private func modeMenuButton(title: String, isQuickSelected: Bool) -> some View {
+        Menu {
+            ForEach(CompressionScenario.allCases.filter {
+                $0 != .balanced && $0 != .messaging && $0 != .highQuality
+            }) { scenario in
+                Button {
+                    podState.requestModeSwitch(.scenario(scenario), model: model)
+                } label: {
+                    HStack {
+                        Text(scenario.requiredProFeature == nil
+                            ? L10n.tr(scenario.title)
+                            : "\(L10n.tr(scenario.title)) · Pro")
+                        if settings.activeScenario == scenario {
+                            Spacer()
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
+            }
+
+            if !settings.savedProfiles.isEmpty {
+                Divider()
+                ForEach(settings.savedProfiles) { profile in
+                    Button {
+                        podState.requestModeSwitch(.savedProfile(profile), model: model)
+                    } label: {
+                        HStack {
+                            Text(profile.name)
+                            if settings.activeSavedProfile?.id == profile.id {
+                                Spacer()
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+            }
+
+            Divider()
+
+            Button {
+                podState.requestModeSwitch(.toggleVideoAudio, model: model)
+            } label: {
+                HStack {
+                    Text(L10n.tr("视频移除音轨（静音）"))
+                    if !settings.videoIncludesAudio {
+                        Spacer()
+                        Image(systemName: "checkmark")
+                    }
+                }
+            }
+
+            Button {
+                podState.requestModeSwitch(.toggleStripMetadata, model: model)
+            } label: {
+                HStack {
+                    Text(L10n.tr("移除隐私元数据 (EXIF/GPS)"))
+                    if settings.stripImageMetadata {
+                        Spacer()
+                        Image(systemName: "checkmark")
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 2.5) {
+                Text(title)
+                    .font(.system(size: 10.5, weight: !isQuickSelected ? .semibold : .medium))
+                    .foregroundStyle(!isQuickSelected ? Color.primary : Color.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .truncationMode(.tail)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 7.5, weight: .bold))
+                    .foregroundStyle(DesignTokens.floatingMutedText)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 5)
+            .padding(.horizontal, 4)
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .background {
+                if !isQuickSelected {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(DesignTokens.cardElevatedFill)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(DesignTokens.panelTopBorder.opacity(0.65), lineWidth: 0.75)
+                        )
+                        .shadow(color: Color.black.opacity(0.12), radius: 2, y: 1)
+                        .matchedGeometryEffect(id: "podModeSelection", in: modeNamespace)
+                }
+            }
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .help(title)
     }
 
     // MARK: - State A: Standby Drop Well
